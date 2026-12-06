@@ -1,4 +1,4 @@
-// Service Worker（PWA）: 画面のファイルのキャッシュ（オフラインでも画面の枠は開ける）.
+// Service Worker（PWA）: 画面のファイルのキャッシュ（オフラインでも開ける）と、プッシュ通知の表示.
 // API（/api など）はキャッシュしない. 画面を更新したら CACHE の版を上げなくてよい（/assets はファイル名に版が入る. index.html は毎回取りに行く）.
 const CACHE = 'app-v1'
 const SHELL = ['/', '/favicon.svg', '/icon-192.png']
@@ -42,5 +42,28 @@ self.addEventListener('fetch', (e) => {
       return r
     }).catch(() => hit)
     return hit || net
+  }))
+})
+
+// プッシュ通知（サーバーが暗号化して送ったもの）: { title, body, url, tag }
+self.addEventListener('push', (e) => {
+  let d = {}
+  try { d = e.data ? e.data.json() : {} } catch (err) { d = { title: e.data ? e.data.text() : '' } }
+  const title = d.title || self.registration.scope
+  e.waitUntil(self.registration.showNotification(title, {
+    body: d.body || '', tag: d.tag || undefined, renotify: !!d.tag, icon: '/icon-192.png', badge: '/icon-192.png',
+    data: { url: d.url || '/' }
+  }))
+})
+
+// 通知を押したら、開いている画面をそのページにする（なければ新しく開く）
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close()
+  const url = new URL((e.notification.data && e.notification.data.url) || '/', self.location.origin)
+  if (url.origin !== self.location.origin) return
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => {
+    const c = cs.find((x) => new URL(x.url).origin === url.origin)
+    if (c) return c.focus().then((w) => (w && 'navigate' in w ? w.navigate(url.href) : null)).catch(() => self.clients.openWindow(url.href))
+    return self.clients.openWindow(url.href)
   }))
 })
