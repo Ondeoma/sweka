@@ -1,0 +1,14 @@
+target/
+node_modules/
+.bsp/
+.idea/
+.metals/
+.bloop/
+.vscode/
+dist/
+dist-agent/
+frontend/test-results/
+frontend/playwright-report/
+.DS_Store
+.env
+.claude/

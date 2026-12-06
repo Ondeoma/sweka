@@ -1,0 +1,41 @@
+# tools/preview.sh・tools/release.sh に共通の部品（source して使う. 単独では動かさない）.
+# 使う前に PROG（メッセージの頭に付ける名前）を決めておく.
+
+die() { echo "$PROG: $*" >&2; exit 1; }
+
+# SWEKA_URL・SWEKA_TOKEN と、プロジェクトの名前を確かめる（URL のパスに入れるため）
+check_args() {
+  [ -n "${SWEKA_URL:-}" ] || die "SWEKA_URL を設定してください（例: https://sweka.example.com）"
+  [ -n "${SWEKA_TOKEN:-}" ] || die "SWEKA_TOKEN を設定してください（プロジェクトの設定で発行するデプロイトークン）"
+  SWEKA_URL=${SWEKA_URL%/}
+  [[ $1 =~ ^[a-z][a-z0-9-]{0,29}$ && $1 != *--* && $1 != *- ]] \
+    || die "プロジェクトの名前に使えません: '$1'（英小文字・数字・-、30 文字まで. 先頭は英小文字. -- と末尾の - は不可）"
+}
+
+# dist/ の中身と deploy.yml を tar.gz に固める（build=1 なら先に scripts/dist.sh. macOS の拡張属性のファイルは入れない）
+# 使い方: pack <deploy.yml> <build> <出力先>
+pack() {
+  local deploy=$1 build=$2 out=$3 meta
+  [ -f "$deploy" ] || die "$deploy がありません（main・port などを書いた deploy.yml を用意してください）"
+  if [ "$build" = 1 ]; then
+    [ -x scripts/dist.sh ] || die "scripts/dist.sh がありません（サービスのリポジトリの直下で実行してください）"
+    scripts/dist.sh
+  fi
+  [ -d dist/lib ] || die "dist/lib がありません（scripts/dist.sh の結果を確かめてください）"
+  meta=$(dirname "$out")/meta
+  mkdir -p "$meta/.sbirds"
+  cp "$deploy" "$meta/.sbirds/deploy.yml"
+  COPYFILE_DISABLE=1 tar -czf "$out" -C dist . -C "$meta" .sbirds
+}
+
+urlenc() { python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"; }
+
+# JSON のファイルから値を取り出す（式は d を使う Python の式. 読めなければ空）
+field() { python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(eval(sys.argv[2]) or "")' "$1" "$2" 2>/dev/null || true; }
+
+# sweka の API を呼ぶ（トークンは標準入力の設定で curl に渡し、コマンドラインに出さない）
+api() { printf 'header = "Authorization: Bearer %s"\n' "$SWEKA_TOKEN" | curl -sS -K - "$@"; }
+
+# いまのコミットとブランチ（git でなければ空）
+git_sha() { git rev-parse HEAD 2>/dev/null || true; }
+git_branch() { local b; b=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true); [ "$b" = HEAD ] || echo "$b"; }

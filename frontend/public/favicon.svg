@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="32" height="32">
+  <!-- 小さく表示するための簡略版（logo.svg から、まだら・眉・ほお・目の光・足・段の点を省き、段と目を大きくしたもの） -->
+  <rect width="160" height="160" rx="36" fill="#F6EEDC"/>
+  <g fill="#D8C7A6">
+    <rect x="10" y="120" width="46" height="28" rx="6"/>
+    <rect x="57" y="100" width="46" height="48" rx="6"/>
+    <rect x="104" y="80" width="46" height="68" rx="6"/>
+  </g>
+  <rect x="104" y="80" width="46" height="12" rx="6" fill="#3FA68C"/>
+  <ellipse cx="80" cy="84" rx="29" ry="21" fill="#8B5A33"/>
+  <circle cx="86" cy="56" r="33" fill="#8B5A33"/>
+  <path d="M55 50q5-24 31-26q26 2 31 26q-13-11-31-11q-18 0-31 11z" fill="#5E3A1F"/>
+  <circle cx="74" cy="56" r="10" fill="#fff"/><circle cx="75" cy="57" r="6.5" fill="#13202E"/>
+  <circle cx="99" cy="56" r="10" fill="#fff"/><circle cx="100" cy="57" r="6.5" fill="#13202E"/>
+  <path d="M82 66q6-4 12 0l-4 14q-2 3-4 0z" fill="#C98463"/>
+</svg>

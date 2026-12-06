@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160" role="img" aria-label="sweka">
+  <!-- 3 段（プレビュー → ステージング → 本番）を登るウェカ（weka. ニュージーランドの飛べない鳥. 茶色のまだらの体、好奇心が強い）. 台紙・芽・丸い頭・目は兄弟と同じ形 -->
+  <rect width="160" height="160" rx="36" fill="#F6EEDC"/>
+  <g fill="#D8C7A6">
+    <rect x="14" y="122" width="42" height="24" rx="5"/>
+    <rect x="59" y="102" width="42" height="44" rx="5"/>
+    <rect x="104" y="82" width="42" height="64" rx="5"/>
+  </g>
+  <g stroke="#fff" stroke-width="3"><circle cx="35" cy="134" r="5" fill="#E8C98F"/><circle cx="80" cy="124" r="5" fill="#F2B824"/><circle cx="125" cy="114" r="5" fill="#3FA68C"/></g>
+  <path d="M86 30q-10-11-3-23q12 6 3 23z" fill="#2E7D6B"/><path d="M86 30q11-8 18-3q-7 10-18 3z" fill="#3FA68C"/>
+  <path d="M56 86q-14-2-20 4q8 4 20 2z" fill="#5E3A1F"/>
+  <ellipse cx="80" cy="86" rx="27" ry="19" fill="#8B5A33"/>
+  <g fill="#5E3A1F" opacity=".7"><ellipse cx="68" cy="84" rx="3.4" ry="2"/><ellipse cx="80" cy="92" rx="3.4" ry="2"/><ellipse cx="92" cy="86" rx="3.4" ry="2"/><ellipse cx="74" cy="97" rx="3" ry="1.8"/></g>
+  <circle cx="86" cy="60" r="30" fill="#8B5A33"/>
+  <path d="M58 54q5-22 28-24q23 2 28 24q-12-10-28-10q-16 0-28 10z" fill="#5E3A1F"/>
+  <path d="M62 66q4-4 10-3M110 66q-4-4-10-3" stroke="#D9B48A" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <circle cx="75" cy="58" r="7.5" fill="#fff"/><circle cx="76" cy="59" r="5" fill="#13202E"/><circle cx="77.8" cy="56.8" r="1.8" fill="#fff"/>
+  <circle cx="98" cy="58" r="7.5" fill="#fff"/><circle cx="99" cy="59" r="5" fill="#13202E"/><circle cx="100.8" cy="56.8" r="1.8" fill="#fff"/>
+  <ellipse cx="66" cy="71" rx="5.4" ry="3.2" fill="#E79A86"/><ellipse cx="107" cy="71" rx="5.4" ry="3.2" fill="#E79A86"/>
+  <path d="M84 65q5-3 10 0l-3.5 13q-1.5 2.5-3 0z" fill="#C98463"/>
+  <g stroke="#C98463" stroke-width="3.5" stroke-linecap="round"><path d="M72 103v-1M90 103v-1"/><path d="M72 103l-4 2M90 103l4 2"/></g>
+</svg>

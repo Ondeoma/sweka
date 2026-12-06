@@ -1,0 +1,103 @@
+package sweka.core
+
+import munit.FunSuite
+import sweka.shared.Rules
+
+/** deploy.yml の読み込み・置き換えと、名前の決まり. */
+class CoreSpec extends FunSuite {
+
+  private val full =
+    """main: skea.app.Main           # 起動するクラス
+      |port: 8090
+      |health: /healthz
+      |static: true
+      |memory: 768
+      |env:
+      |  RATE_LIMIT_AUTH: "1000"
+      |  WORKERS: 4
+      |preview:
+      |  postgres: true
+      |  s3: true
+      |  env:
+      |    DEV_LOGIN: "true"
+      |    APP_SECRET: ${random}
+      |    CALLBACK: ${public_url}/auth/callback
+      |""".stripMargin
+
+  test("deploy.yml: 設計どおりの記述を読む（数の値は文字列にする）") {
+    val s = DeploySpec.parse(full).fold(fail(_), identity)
+    assertEquals((s.main, s.port, s.health, s.static, s.memory), ("skea.app.Main", 8090, "/healthz", true, 768))
+    assertEquals(s.env, Map("RATE_LIMIT_AUTH" -> "1000", "WORKERS" -> "4"))
+    assertEquals((s.preview.postgres, s.preview.s3), (true, true))
+    assertEquals(s.preview.env("APP_SECRET"), "${random}")
+  }
+
+  test("deploy.yml: 省いた項目は既定値") {
+    val s = DeploySpec.parse("main: a.B\nport: 9000\n").fold(fail(_), identity)
+    assertEquals(s, DeploySpec("a.B", 9000))
+    assertEquals((s.health, s.static, s.memory, s.preview), ("/healthz", true, 768, PreviewSpec()))
+  }
+
+  test("deploy.yml: 誤りは理由を返す") {
+    def err(y: String): String = DeploySpec.parse(y).swap.getOrElse(fail(s"通ってしまった: $y"))
+    assert(err("port: 8090").contains("main"))
+    assert(err("main: a.B").contains("port"))
+    assert(err("main: a.B\nport: 80").contains("1024"))
+    assert(err("main: a.B\nport: 65080").contains("使えません")) // 中継のポート
+    assert(err("main: a.B\nport: 5432\npreview:\n  postgres: true").contains("使えません"))
+    assert(err("main: 'a b'\nport: 9000").contains("main"))
+    assert(err("main: a.B\nport: 9000\nhealth: healthz").contains("health"))
+    assert(err("main: a.B\nport: 9000\nmemory: 64").contains("memory"))
+    assert(err("main: a.B\nport: 9000\nenv:\n  PUBLIC_URL: x").contains("sweka が渡す"))
+    assert(err("main: a.B\nport: 9000\nenv:\n  bad-name: x").contains("環境変数の名前"))
+    assert(err("main: a.B\nport: 9000\nenv:\n  A: \"x\\ny\"").contains("改行"))
+    assert(err("main: a.B\nport: 9000\nextra: 1").contains("知らない項目"))
+    assert(err("main: a.B\nport: 9000\npreview:\n  redis: true").contains("preview.redis"))
+    assert(err("- a\n- b").contains("項目の並び"))
+    assert(err("main: [").contains("YAML"))
+  }
+
+  test("置き換え: ${public_url}・${random}・${env}. 知らない名前は断る") {
+    val vars = Map("public_url" -> "https://pr-1--skea.pv.example.com", "random" -> "r$1\\x", "env" -> "pr-1")
+    assertEquals(
+      DeploySpec.substitute("${public_url}/cb?e=${env}", vars),
+      Right("https://pr-1--skea.pv.example.com/cb?e=pr-1")
+    )
+    assertEquals(DeploySpec.substitute("${random}", vars), Right("r$1\\x")) // 置き換える値の $ と \ はそのまま
+    assertEquals(DeploySpec.substitute("$HOME と ${ x }", vars), Right("$HOME と ${ x }"))
+    assert(DeploySpec.substitute("${secret}", vars).left.exists(_.contains("${secret}")))
+    val s = DeploySpec.parse(full).fold(fail(_), identity)
+    val env = DeploySpec.appEnv(s, vars).fold(fail(_), identity)
+    assertEquals(env("CALLBACK"), "https://pr-1--skea.pv.example.com/auth/callback")
+    assertEquals(env("DEV_LOGIN"), "true")
+    assertEquals(env("RATE_LIMIT_AUTH"), "1000")
+  }
+
+  test("名前: プロジェクト・環境はホスト名の一部になるので、-- と末尾の - を許さない") {
+    assert(Rules.projectName("skea") && Rules.projectName("s-kea2"))
+    assert(!Rules.projectName("2skea") && !Rules.projectName("s--kea") && !Rules.projectName("skea-") &&
+      !Rules.projectName("Skea"))
+    assert(!Rules.projectName("a" * 31))
+    assert(Rules.envName("pr-12") && Rules.envName("main") && Rules.envName("1x"))
+    assert(!Rules.envName("pr--12") && !Rules.envName("-x") && !Rules.envName("x-") && !Rules.envName("feat/x"))
+  }
+
+  test("名前: ブランチから環境の名前を作る") {
+    assertEquals(Rules.envFromBranch("main"), Some("main"))
+    assertEquals(Rules.envFromBranch("feature/Login_Page"), Some("feature-login-page"))
+    assertEquals(Rules.envFromBranch("--a//b--"), Some("a-b"))
+    assertEquals(Rules.envFromBranch("あいう"), None)
+    assertEquals(Rules.envFromBranch("x" * 29 + "-yyyy").map(_.length), Some(29)) // 30 文字で切ったら、末尾の - も除く
+  }
+
+  test("ホスト名: <環境>--<プロジェクト>.<PREVIEW_DOMAIN> を分ける") {
+    assertEquals(Rules.host("pr-1", "skea", "pv.example.com"), "pr-1--skea.pv.example.com")
+    assertEquals(Rules.parseHost("pr-1--skea.pv.example.com", "pv.example.com"), Some(("pr-1", "skea")))
+    assertEquals(Rules.parseHost("PR-1--SKEA.localhost", "localhost"), Some(("pr-1", "skea")))
+    assertEquals(Rules.parseHost("pv.example.com", "pv.example.com"), None)
+    assertEquals(Rules.parseHost("skea.pv.example.com", "pv.example.com"), None)
+    assertEquals(Rules.parseHost("a.pr-1--skea.pv.example.com", "pv.example.com"), None)
+    assertEquals(Rules.parseHost("pr-1--skea.evil.com", "pv.example.com"), None)
+    assertEquals(Rules.parseHost("pr-1--skea.xpv.example.com", "pv.example.com"), None)
+  }
+}
