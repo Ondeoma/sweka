@@ -30,6 +30,7 @@ object DeploySpec {
     "PUBLIC_URL",
     "HTTP_PORT",
     "STATIC_DIR",
+    "DEPLOY_ENV",
     "DATABASE_URL",
     "DATABASE_USER",
     "DATABASE_PASSWORD",
@@ -41,6 +42,9 @@ object DeploySpec {
 
   /** pod の中で sweka が使うポート（PostgreSQL と、入口からの中継を受ける口）. アプリには使わせない. */
   val PostgresPort = 5432
+
+  /** プレビューでアプリに渡す DEPLOY_ENV（sbirds-lib では、これがあると PUBLIC_URL が手元でなくても DEV_LOGIN を使える）. */
+  val PreviewEnv = "preview"
   val RelayPort = 65080
 
   private val MainClass = "^[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*$".r

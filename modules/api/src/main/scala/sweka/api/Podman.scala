@@ -73,7 +73,8 @@ final class PodmanCli(command: List[String]) extends Podman {
   def removePod(pod: String): IO[Unit] = check(List("pod", "rm", "-f", "--ignore", "-t", "5", pod)).void
 
   def run(c: ContainerSpec): IO[Unit] = check(
-    List("run", "-d", "--pod", c.pod, "--name", c.name) ++ Label ++
+    // ログはファイルに出す（rootless の既定の journald では podman logs で読めないことがある）
+    List("run", "-d", "--pod", c.pod, "--name", c.name, "--log-driver", "k8s-file") ++ Label ++
       c.memoryMb.toList.flatMap(m => List("--memory", s"${m}m")) ++
       c.envFile.toList.flatMap(f => List("--env-file", f.toString)) ++
       c.mounts.flatMap(m => List("-v", m)) ++ c.extra ++ (c.image :: c.command)

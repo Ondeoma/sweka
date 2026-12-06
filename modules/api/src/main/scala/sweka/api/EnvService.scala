@@ -226,7 +226,7 @@ final class EnvService(projects: ProjectStore,
   def appEnv(p: Project, env: Env, spec: DeploySpec): Either[String, Map[String, String]] = {
     val url = cfg.url(env.name, p.name)
     DeploySpec.appEnv(spec, Map("public_url" -> url, "random" -> env.secret, "env" -> env.name)).map { m =>
-      m ++ Map("PUBLIC_URL" -> url, "HTTP_PORT" -> spec.port.toString) ++
+      m ++ Map("PUBLIC_URL" -> url, "HTTP_PORT" -> spec.port.toString, "DEPLOY_ENV" -> DeploySpec.PreviewEnv) ++
         Option.when(spec.static)("STATIC_DIR" -> "/app/static") ++
         (if spec.preview.postgres then
            Map(
