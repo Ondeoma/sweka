@@ -21,6 +21,8 @@ final case class ApiConfig(adminGroups: Set[String],
  * domain は環境のホスト名の親（PREVIEW_DOMAIN）、scheme・port は環境の URL の scheme とポート（ポートは開発だけ）.
  * workDir は配布物を展開する場所、appImage・pgImage・relayImage は pod に置くイメージ.
  * s3 は共用の S3（バケットを作る権限が要る）、s3PublicEndpoint は環境の中から見た共用の S3 の URL.
+ * previewKey は環境のアプリに渡す S3 の鍵（PREVIEW_S3_ACCESS_KEY・_SECRET_KEY）. あれば、環境のバケットのポリシーでこの鍵に
+ * そのバケットの読み書きだけを許して渡す（sweka 自身の鍵〈リリースのバケットにも届く〉をアプリに渡さない）. 無ければ sweka の鍵を渡す.
  * remote は podman がほかの機械か（PODMAN_REMOTE. 配布物をボリュームで渡す）、upstreamHost は pod のポートを出すアドレスで、
  * 入口・health がつなぐ先（PODMAN_ADDR. 既定 127.0.0.1）.
  */
@@ -37,6 +39,7 @@ final case class PreviewConfig(domain: String,
                                healthTimeout: FiniteDuration = 3.minutes,
                                s3: Option[S3Settings] = None,
                                s3PublicEndpoint: Option[String] = None,
+                               previewKey: Option[(String, String)] = None,
                                gatewayCookie: String = "sweka_gw",
                                gatewayTtl: FiniteDuration = 12.hours,
                                remote: Boolean = false,

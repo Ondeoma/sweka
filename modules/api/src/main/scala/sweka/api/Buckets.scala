@@ -25,6 +25,9 @@ trait Buckets {
   def configured: Boolean
   def ensure(name: String): IO[Unit]
 
+  /** バケットのポリシーで、鍵 keyId にこのバケットの中身の読み書きだけを許す（バケットの設定・削除は許さない）. */
+  def allow(name: String, keyId: String): IO[Unit]
+
   /** 中身ごと消す. */
   def delete(name: String): IO[Unit]
 
@@ -47,6 +50,7 @@ object Buckets {
   val none: Buckets = new Buckets {
     def configured = false
     def ensure(name: String) = IO.raiseError(new IllegalStateException("S3（S3_ENDPOINT など）が設定されていません"))
+    def allow(name: String, keyId: String) = ensure(name)
     def delete(name: String) = IO.unit
     def list(prefix: String) = IO.pure(Nil)
     def putObject(bucket: String, key: String, file: Path) = ensure(bucket)
@@ -69,6 +73,38 @@ object Buckets {
         .build()
     }).map(new S3Buckets(_))
 
+  /** 環境のアプリの鍵に許す操作（中身の読み書きと一覧・CORS. バケットのポリシー・削除などは許さない）. */
+  val PreviewActions: List[String] = List(
+    "s3:GetObject",
+    "s3:GetObjectVersion",
+    "s3:PutObject",
+    "s3:DeleteObject",
+    "s3:DeleteObjectVersion",
+    "s3:AbortMultipartUpload",
+    "s3:ListMultipartUploadParts",
+    "s3:ListBucket",
+    "s3:ListBucketMultipartUploads",
+    "s3:ListBucketVersions",
+    "s3:GetBucketLocation",
+    "s3:GetBucketCORS",
+    "s3:PutBucketCORS"
+  )
+
+  /** バケット name の中身を、鍵 keyId にだけ許すポリシー（AWS のポリシーの JSON）. */
+  def policy(name: String, keyId: String): String = {
+    import io.circe.Json
+    import io.circe.syntax.*
+    Json.obj(
+      "Version" -> "2012-10-17".asJson,
+      "Statement" -> Json.arr(Json.obj(
+        "Effect" -> "Allow".asJson,
+        "Principal" -> Json.obj("AWS" -> List(keyId).asJson),
+        "Action" -> PreviewActions.asJson,
+        "Resource" -> List(s"arn:aws:s3:::$name", s"arn:aws:s3:::$name/*").asJson
+      ))
+    ).noSpaces
+  }
+
   private final class S3Buckets(client: S3Client) extends Buckets {
     def configured = true
 
@@ -78,6 +114,10 @@ object Buckets {
         case e: S3Exception if e.statusCode == 404 =>
           client.createBucket(CreateBucketRequest.builder().bucket(name).build()); ()
       }
+    }
+
+    def allow(name: String, keyId: String): IO[Unit] = IO.blocking {
+      client.putBucketPolicy(PutBucketPolicyRequest.builder().bucket(name).policy(policy(name, keyId)).build()); ()
     }
 
     def delete(name: String): IO[Unit] = IO.blocking {

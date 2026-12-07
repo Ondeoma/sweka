@@ -80,6 +80,33 @@ class ApiSpec extends ApiFixtures {
     }
   }
 
+  withDb("配布: 環境用の S3 の鍵があれば、アプリにはそれを渡し、バケットのポリシーでその鍵にだけ許す") { xa =>
+    for {
+      e <- env(xa, previewKey = Some("PVKEY" -> "pv-secret"))
+      root <- admin(e, "鍵を分ける人")
+      (p, token) <- setup(e, root)
+      res <- put(e, s"/api/projects/$p/envs/pr-1", token, Tgz.dist())
+      envRow <- e.projects.envByNames(p, "pr-1").map(_.get)
+      envFile <- IO.blocking(Files.readString(e.podman.containers.get(EnvNames.app(envRow.id)).envFile.get))
+    } yield {
+      assertEquals(res._1, Status.Ok, res._2.noSpaces)
+      assert(envFile.contains("S3_ACCESS_KEY=PVKEY\n") && envFile.contains("S3_SECRET_KEY=pv-secret\n"), envFile)
+      assertEquals(e.buckets.allowed.get(EnvNames.bucket(envRow.id)), "PVKEY")
+    }
+  }
+
+  test("環境用の S3 の鍵のポリシー: その鍵に、そのバケットの中身の操作だけを許す") {
+    val j = io.circe.parser.parse(Buckets.policy("pv-abc", "PVKEY")).toOption.get
+    val st = j.hcursor.downField("Statement").downN(0)
+    assertEquals(st.downField("Principal").downField("AWS").as[List[String]], Right(List("PVKEY")))
+    assertEquals(st.downField("Resource").as[List[String]], Right(List("arn:aws:s3:::pv-abc", "arn:aws:s3:::pv-abc/*")))
+    val actions = st.downField("Action").as[List[String]].getOrElse(Nil)
+    assert(
+      actions.contains("s3:PutObject") && !actions.exists(a => a.contains("Policy") || a == "s3:DeleteBucket"),
+      actions.toString
+    )
+  }
+
   withDb("配布: 展開して pod を作り、ready を返す. 入れ替えでは DB を残し、reset で作り直す. 消すと pod・ボリューム・バケットも消える") { xa =>
     for {
       e <- env(xa)

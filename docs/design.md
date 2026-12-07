@@ -67,7 +67,7 @@ CI   scripts/smoke.sh <URL>（入口のトークンは .curlrc で付ける）�
 | 中継 | イメージ `RELAY_IMAGE`（既定 `docker.io/library/busybox:1.37`）。`tcpsvd` で 65080 を受けて、アプリのポート（`127.0.0.1:<port>`）へつなぐ |
 | アプリ | イメージ `APP_IMAGE`（既定 `docker.io/library/eclipse-temurin:25-jre`）。配布物を `/app` に読み込み専用で載せ、`java -XX:MaxRAMPercentage=60 --sun-misc-unsafe-memory-access=allow -cp '/app/lib/*' <main>`。メモリの上限は `memory` |
 | PostgreSQL | イメージ `PG_IMAGE`（既定 `docker.io/groonga/pgroonga:4.1.0-alpine-17-slim`。PGroonga を使うサービスがあるため）。pod の中の `localhost:5432`。データはボリューム `sweka-<ID>-pg`。上限 256MB |
-| S3 | 共用の ScalaS3（`S3_ENDPOINT`）にバケット `pv-<環境の ID（- を除いた 32 文字）>` を作る。アプリには pod の中から見えるアドレス（`S3_PUBLIC_ENDPOINT`）を渡す |
+| S3 | 共用の ScalaS3（`S3_ENDPOINT`）にバケット `pv-<環境の ID（- を除いた 32 文字）>` を作る。アプリには pod の中から見えるアドレス（`S3_PUBLIC_ENDPOINT`）と、環境用の鍵（`PREVIEW_S3_ACCESS_KEY`. バケットのポリシーでそのバケットだけを許す. 無ければ sweka の鍵）を渡す |
 
 - podman は CLI で操作する（`PODMAN` の既定は `podman`）。ほかの機械に置くときは `--connection` で向け先を変え、`PODMAN_REMOTE=true` にする（13 章）。
 - 同時に動かす環境の数に上限（`MAX_ENVS`）を設け、超えたら断る。

@@ -239,8 +239,9 @@ final class EnvService(projects: ProjectStore,
            Map(
              "S3_ENDPOINT" -> cfg.s3PublicEndpoint.getOrElse(""),
              "S3_BUCKET" -> EnvNames.bucket(env.id),
-             "S3_ACCESS_KEY" -> cfg.s3.fold("")(_.accessKey),
-             "S3_SECRET_KEY" -> cfg.s3.fold("")(_.secretKey)
+             // 環境用の鍵があればそれを（バケットのポリシーで、このバケットだけを許す）. 無ければ sweka の鍵
+             "S3_ACCESS_KEY" -> cfg.previewKey.map(_._1).orElse(cfg.s3.map(_.accessKey)).getOrElse(""),
+             "S3_SECRET_KEY" -> cfg.previewKey.map(_._2).orElse(cfg.s3.map(_.secretKey)).getOrElse("")
            )
          else Map.empty)
     }
@@ -269,7 +270,8 @@ final class EnvService(projects: ProjectStore,
             case Left(m) => IO.pure(Left(m))
             case Right(_) =>
               for {
-                _ <- IO.whenA(spec.preview.s3)(buckets.ensure(EnvNames.bucket(env.id)))
+                _ <- IO.whenA(spec.preview.s3)(buckets.ensure(EnvNames.bucket(env.id)) *>
+                  cfg.previewKey.traverse_(k => buckets.allow(EnvNames.bucket(env.id), k._1)))
                 file <- writeEnvFile(envDir.resolve("app.env"), vars)
                 app <- appMount(env, dir, version)
                 // 入口からの中継: pod の RelayPort で受けて、アプリのポート（127.0.0.1 でも）へつなぐ

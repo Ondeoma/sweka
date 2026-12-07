@@ -57,8 +57,10 @@ final class FakePodman(failApp: Boolean = false) extends Podman {
 final class FakeBuckets extends Buckets {
   val names = new java.util.concurrent.ConcurrentHashMap[String, Unit]()
   val objects = new java.util.concurrent.ConcurrentHashMap[String, Array[Byte]]()
+  val allowed = new java.util.concurrent.ConcurrentHashMap[String, String]()
   def configured = true
   def ensure(name: String) = IO(names.put(name, ())).void
+  def allow(name: String, keyId: String) = IO(allowed.put(name, keyId)).void
   def delete(name: String) = IO(names.remove(name)).void
   def list(prefix: String) = IO(names.keySet.toArray.toList.map(_.toString).filter(_.startsWith(prefix)))
   def putObject(bucket: String, key: String, file: Path) =
@@ -112,7 +114,10 @@ trait ApiFixtures extends DbSuite {
                                      gateway: Gateway,
                                      upstream: Ref[IO, List[Request[IO]]])
 
-  protected def env(xa: doobie.Transactor[IO], failApp: Boolean = false, remote: Boolean = false): IO[TestEnv] = {
+  protected def env(xa: doobie.Transactor[IO],
+                    failApp: Boolean = false,
+                    remote: Boolean = false,
+                    previewKey: Option[(String, String)] = None): IO[TestEnv] = {
     val users = new UserStore(xa); val projects = new ProjectStore(xa); val activity = new ActivityStore(xa)
     val deploys = new DeployStore(xa)
     val sess = new SessionAuth(users, projects, cfg)
@@ -124,6 +129,7 @@ trait ApiFixtures extends DbSuite {
       maxEnvs = 100000,
       healthTimeout = 3.seconds,
       s3PublicEndpoint = Some("http://s3"),
+      previewKey = previewKey,
       remote = remote
     )
     for {

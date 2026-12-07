@@ -174,6 +174,7 @@ sweka を動かす機械には podman が要ります（sweka を動かす利用
 | `APP_IMAGE`・`PG_IMAGE`・`RELAY_IMAGE` | アプリ（既定 `eclipse-temurin:25-jre`）・PostgreSQL（既定 `groonga/pgroonga:4.1.0-alpine-17-slim`。PGroonga を使うサービスがあるため）・中継（既定 `busybox:1.37`）のイメージ |
 | `S3_ENDPOINT`・`S3_ACCESS_KEY`・`S3_SECRET_KEY`・`S3_REGION` | 共用の S3（バケットを作る・消す権限が要る）。無ければ `preview.s3: true` の配布を断る |
 | `S3_PUBLIC_ENDPOINT` | 環境の中から見た共用の S3 の URL（既定 `http://host.containers.internal:<S3 のポート>`） |
+| `PREVIEW_S3_ACCESS_KEY`・`PREVIEW_S3_SECRET_KEY` | 環境のアプリに渡す S3 の鍵（勧める）。環境のバケットを作るときに、バケットのポリシーでこの鍵にそのバケットの中身の読み書きだけを許す。無ければ sweka の鍵をそのまま渡す（リリースのバケットにも届く） |
 | `MAX_ENVS` | 同時に置ける環境の数（既定 12） |
 | `IDLE_DAYS` | 配布も入口の利用も無い環境を消すまでの日数（既定 7） |
 | `MAX_DIST_MB` | 受け取る配布物の上限（既定 512） |
@@ -245,6 +246,7 @@ claude mcp add --transport http sweka https://sweka.example.com/mcp --header "Au
 - デプロイトークン・API キー・agent のトークンは DB にハッシュだけを置き、発行した直後に一度だけ見せます。
 - Cookie のセッションで状態を変える要求は、画面が付ける `X-Sweka` ヘッダーがあり、Origin（なければ Referer）・`Sec-Fetch-Site` が自分のサイトのものだけを受け付けます
   （Cookie だけを持つ curl なども断る）。`Authorization` の付いた要求は Cookie のセッションとしては扱いません。画面には CSP を付け、ほかのサイトへの埋め込みは許しません。
+- 環境のアプリに渡す S3 の鍵は、`PREVIEW_S3_ACCESS_KEY` を設定すれば、その環境のバケットだけに効きます（バケットのポリシーで許す。リリースのバケットやほかの環境のバケットには届かず、ポリシーの変更・バケットの削除もできない）。
 - 環境のアプリからの外向きの通信は制限していません。環境には本番の秘密を渡さないでください。
 - デプロイの承認は、画面のセッションからプロジェクトの管理者だけができます。API キー・デプロイトークン・MCP では承認できません。
 - agent のトークンは 1 つのノードにだけ効き、そのノードに置くべきリリースしか取り出せません。agent は配布物の大きさと SHA-256 を確かめてから展開し、

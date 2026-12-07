@@ -58,6 +58,8 @@ object Config {
       s3 = s3,
       s3PublicEndpoint =
         opt("S3_PUBLIC_ENDPOINT").orElse(s3Port.map(p => s"http://host.containers.internal:$p")),
+      // 環境のアプリに渡す S3 の鍵（無ければ sweka の鍵を渡す. sweka のバケット〈リリース〉にも届くので、分けるのを勧める）
+      previewKey = (opt("PREVIEW_S3_ACCESS_KEY"), opt("PREVIEW_S3_SECRET_KEY")).tupled,
       remote = enabled("PODMAN_REMOTE"),
       upstreamHost = opt("PODMAN_ADDR").getOrElse(d.upstreamHost)
     )
