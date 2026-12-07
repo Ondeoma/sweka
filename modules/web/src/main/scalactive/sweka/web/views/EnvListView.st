@@ -83,10 +83,7 @@ def sha(e: EnvDto): String = e.sha.map(_.take(8)).getOrElse("")
           <span class="muted small count">{{ if (g._2.isEmpty) "環境なし" else s"${g._2.size} 件" }}</span>
           <span v-if="g._1.pending > 0" class="badge warn">承認待ち {{ g._1.pending }}</span>
           <span v-if="failedIn(s, g._1).v > 0" class="badge danger">失敗 {{ failedIn(s, g._1) }}</span></h2>
-        <div class="split">
-          <button type="button" class="small" @click.stop="Router.go(Paths.deploys(g._1.name))">デプロイ</button>
-          <button type="button" class="small" @click.stop="Router.go(Paths.projectSettings(g._1.name))">{{ if (g._1.canManage) "設定" else "詳細" }}</button>
-        </div>
+        <button type="button" class="small" @click.stop="Router.go(Paths.projectSettings(g._1.name))">{{ if (g._1.canManage) "設定" else "詳細" }}</button>
       </div>
       <div v-if="g._2.nonEmpty" class="table-wrap">
         <table class="list">
@@ -145,10 +142,6 @@ def sha(e: EnvDto): String = e.sha.map(_.take(8)).getOrElse("")
 .head-link { cursor: pointer; margin: -.5rem -.8rem; padding: .5rem .8rem; border-radius: 10px; }
 .head-link:hover { background: var(--hover); }
 .project .table-wrap { margin-top: .9rem; }
-.split { display: inline-flex; }
-.split button { border-radius: 0; }
-.split button:first-child { border-radius: 7px 0 0 7px; }
-.split button:last-child { border-radius: 0 7px 7px 0; margin-left: -1px; }
 .project.action { border-color: var(--warn); }
 .attention { margin: .8rem 0 0; padding: .5rem .8rem; border: 1px solid var(--warn); border-radius: 10px; gap: .5rem; font-size: .9rem; }
 .attention a.badge { text-decoration: none; }
