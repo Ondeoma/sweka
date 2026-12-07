@@ -91,7 +91,7 @@ class StoreSpec extends DbSuite {
       assert(isA && !isB)
       assert(ok && !ng)
       assertEquals(admins.map(_.name).toSet, Set("作る人", "加える人"))
-      assert(listed.exists((x, admin, n) => x.id == p.id && admin && n == 0))
+      assert(listed.exists((x, admin, n, pending) => x.id == p.id && admin && n == 0 && pending == 0))
       assertEquals(found.flatMap(_.hookSecret), Some("s"))
     }
   }

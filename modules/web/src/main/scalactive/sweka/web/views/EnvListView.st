@@ -46,6 +46,12 @@ def create(s: State): Unit = if (Rules.projectName(s.name.v.trim) && !s.create.b
     Router.go(Paths.projectSettings(p.name))
   }
 
+/** 対応が要るもの: 承認待ちのデプロイと、失敗した環境. */
+def failedEnvs(s: State) = s.envs.mapC(_.count(_.status == EnvStatus.Failed))
+def pendingTotal(s: State) = s.projects.mapC(_.map(_.pending).sum)
+def needsAction(s: State, p: ProjectDto) = computed(p.pending > 0 || s.envs.v.exists(e => e.project == p.name && e.status == EnvStatus.Failed))
+def failedIn(s: State, p: ProjectDto) = s.envs.mapC(_.count(e => e.project == p.name && e.status == EnvStatus.Failed))
+
 def sha(e: EnvDto): String = e.sha.map(_.take(8)).getOrElse("")
 </script>
 
@@ -57,6 +63,12 @@ def sha(e: EnvDto): String = e.sha.map(_.take(8)).getOrElse("")
     </div>
     <p class="muted small">ブランチ・プルリクエストごとの使い捨ての環境です。CI か <code>tools/preview.sh</code> で配布物を送ると作られ、プルリクエストを閉じるか、使われなくなると消えます。</p>
 
+    <div v-if="pendingTotal(s).v > 0 || failedEnvs(s).v > 0" class="attention row">
+      <b>対応が要るものがあります:</b>
+      <span v-if="pendingTotal(s).v > 0" class="badge warn">承認待ちのデプロイ {{ pendingTotal(s) }} 件</span>
+      <a v-if="failedEnvs(s).v > 0" href="#" class="badge danger" @click.prevent='s.status := EnvStatus.Failed'>失敗した環境 {{ failedEnvs(s) }} 件</a>
+    </div>
+
     <div v-if="s.envs.mapC(_.nonEmpty)" class="row tools">
       <input type="search" v-model="s.q" placeholder="環境・プロジェクト・ブランチで絞り込み" class="grow" aria-label="環境・プロジェクト・ブランチで絞り込み" @keydown.esc='s.q := ""'>
       <select v-model="s.status" aria-label="状態で絞り込み">
@@ -65,9 +77,12 @@ def sha(e: EnvDto): String = e.sha.map(_.take(8)).getOrElse("")
       </select>
     </div>
 
-    <section v-for="g in groups(s)" :key="g._1.id" class="panel project">
+    <section v-for="g in groups(s)" :key="g._1.id" :class='if (needsAction(s, g._1).v) "panel project action" else "panel project"'>
       <div class="row">
-        <h2 class="grow name">{{ g._1.name }} <span class="muted small">{{ g._1.repo }}</span></h2>
+        <h2 class="grow name">{{ g._1.name }} <span class="muted small">{{ g._1.repo }}</span>
+          <span class="muted small count">{{ if (g._2.isEmpty) "環境なし" else s"${g._2.size} 件" }}</span>
+          <RouterLink v-if="g._1.pending > 0" :to="Paths.deploys(g._1.name)" class="badge warn">承認待ち {{ g._1.pending }}</RouterLink>
+          <span v-if="failedIn(s, g._1).v > 0" class="badge danger">失敗 {{ failedIn(s, g._1) }}</span></h2>
         <RouterLink :to="Paths.deploys(g._1.name)" class="btn small">デプロイ</RouterLink>
         <RouterLink :to="Paths.projectSettings(g._1.name)" class="btn small">{{ if (g._1.canManage) "設定" else "詳細" }}</RouterLink>
       </div>
@@ -85,7 +100,6 @@ def sha(e: EnvDto): String = e.sha.map(_.take(8)).getOrElse("")
           </tbody>
         </table>
       </div>
-      <p v-else class="muted small">環境はまだありません。</p>
     </section>
     <p v-if="!s.loaded.v" class="muted">読み込み中…</p>
     <div v-if="s.loaded.v && s.projects.v.isEmpty" class="empty start">
@@ -121,9 +135,16 @@ def sha(e: EnvDto): String = e.sha.map(_.take(8)).getOrElse("")
 
 <style scoped>
 .head { gap: .6rem; flex-wrap: wrap; }
-.tools { margin-top: .8rem; gap: .6rem; flex-wrap: wrap; }
-.project { margin-top: 1rem; }
-.project h2 { margin: 0; }
+.tools { margin: .8rem 0 .3rem; gap: .6rem; flex-wrap: wrap; }
+.project { margin: .5rem 0 0; padding: .5rem .8rem; }
+.project h2 { margin: 0; font-size: 1rem; }
+.project .count { margin: 0 .4rem; }
+.project h2 .badge { margin-left: .3rem; vertical-align: middle; text-decoration: none; }
+.project.action { border-color: var(--warn); }
+.attention { margin: .8rem 0 0; padding: .5rem .8rem; border: 1px solid var(--warn); border-radius: 10px; gap: .5rem; font-size: .9rem; }
+.attention a.badge { text-decoration: none; }
+.project .table-wrap { margin-top: .4rem; }
+.project table.list td, .project table.list th { padding-top: .3rem; padding-bottom: .3rem; }
 .name { word-break: break-all; }
 .actions { text-align: right; }
 .start { text-align: left; max-width: 640px; margin: 2rem auto; }

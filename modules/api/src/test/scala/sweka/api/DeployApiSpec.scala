@@ -170,6 +170,8 @@ class DeployApiSpec extends ApiFixtures {
       (r1, _) <- release(e, p, token, "v1")
       req <- request(e, p, rootKey, r1, "production")
       n = int(req._2, "number")
+      // 環境の一覧（プロジェクトの一覧）に、承認待ちのデプロイの数が出る
+      projects <- callAsSession(e, Method.GET, "/api/projects", rootCookie)
       byKey <- call(e, Method.POST, s"/api/projects/$p/deployments/$n/approve", rootKey)
       byToken <- call(e, Method.POST, s"/api/projects/$p/deployments/$n/approve", token)
       bySelf <- callAsSession(e, Method.POST, s"/api/projects/$p/deployments/$n/approve", rootCookie)
@@ -207,6 +209,11 @@ class DeployApiSpec extends ApiFixtures {
       assertEquals(nodeByKey._1, Status.Forbidden) // ノードのトークンは画面のセッションからだけ
       assertEquals(req._1, Status.Created, req._2.noSpaces)
       assertEquals(str(req._2, "status"), "pending")
+      assertEquals(
+        projects._2.asArray.flatMap(_.find(j => str(j, "name") == p)).map(int(_, "pending")),
+        Some(1),
+        projects._2.noSpaces
+      )
       assertEquals(byKey._1, Status.Forbidden)
       assertEquals(str(byKey._2, "code"), ErrorCode.ApproveSessionOnly.code)
       assertEquals(byToken._1, Status.Forbidden)

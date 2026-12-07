@@ -64,14 +64,15 @@ final case class ClientConfigDto(devLogin: Boolean, version: String) derives Enc
 
 // ------------------------------------------------------------------ プロジェクト
 
-/** canManage は、見ている人がこのプロジェクトの管理者（かシステム管理者）か. */
+/** canManage は、見ている人がこのプロジェクトの管理者（かシステム管理者）か. pending は承認待ちのデプロイの数. */
 final case class ProjectDto(id: UUID,
                             name: String,
                             repo: String,
                             canManage: Boolean,
                             envs: Int,
                             hookSecretSet: Boolean,
-                            createdAt: Timestamp) derives Encoder.AsObject, Decoder
+                            createdAt: Timestamp,
+                            pending: Int = 0) derives Encoder.AsObject, Decoder
 
 final case class CreateProjectReq(name: String, repo: Option[String]) derives Encoder.AsObject, Decoder
 

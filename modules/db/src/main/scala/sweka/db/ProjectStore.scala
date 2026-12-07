@@ -35,12 +35,13 @@ final class ProjectStore(xa: Transactor[IO]) extends TxStore(xa) {
   def findById(id: UUID): IO[Option[Project]] =
     tx((fr"select" ++ projectCols ++ fr"from project p where p.id = $id").query[Project].option)
 
-  /** 一覧（名前の順）. 見ている人が管理者か・環境の数も. */
-  def list(viewer: UUID): IO[List[(Project, Boolean, Int)]] = tx(
+  /** 一覧（名前の順）. 見ている人が管理者か・環境の数・承認待ちのデプロイの数も. */
+  def list(viewer: UUID): IO[List[(Project, Boolean, Int, Int)]] = tx(
     (fr"select" ++ projectCols ++
       fr""", exists (select 1 from project_admin a where a.project_id = p.id and a.user_id = $viewer),
-           (select count(*)::int from env e where e.project_id = p.id)
-          from project p order by p.name""").query[(Project, Boolean, Int)].to[List]
+           (select count(*)::int from env e where e.project_id = p.id),
+           (select count(*)::int from deployment d where d.project_id = p.id and d.status = 'pending')
+          from project p order by p.name""").query[(Project, Boolean, Int, Int)].to[List]
   )
 
   def setRepo(id: UUID, repo: String): IO[Unit] =

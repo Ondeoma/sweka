@@ -4,7 +4,6 @@ import cats.effect.*
 import io.circe.Json
 import io.circe.syntax.*
 import sbirds.auth.Crypto
-import sbirds.shared.AppError
 import sweka.auth.DeployTokens
 import sweka.core.*
 import sweka.db.*
@@ -57,11 +56,11 @@ final class ProjectService(projects: ProjectStore,
         }
     }
 
-  private def dto(p: Project, manage: Boolean, envs: Int): ProjectDto =
-    ProjectDto(p.id, p.name, p.repo, manage, envs, p.hookSecret.isDefined, p.createdAt)
+  private def dto(p: Project, manage: Boolean, envs: Int, pending: Int = 0): ProjectDto =
+    ProjectDto(p.id, p.name, p.repo, manage, envs, p.hookSecret.isDefined, p.createdAt, pending)
 
   def list(s: AuthSession): IO[List[ProjectDto]] =
-    projects.list(s.user.id).map(_.map((p, admin, n) => dto(p, admin || s.isAdmin, n)))
+    projects.list(s.user.id).map(_.map((p, admin, n, pending) => dto(p, admin || s.isAdmin, n, pending)))
 
   def info(name: String, c: Caller): Res[ProjectDto] =
     withProject(name, c, Need.View) { p =>
