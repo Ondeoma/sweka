@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # sbirds のサービスの配布物を、sweka のリリースにする（CI の main 用）. 任意で配置先へデプロイを依頼する.
+# --preview を付けると、先にプレビュー環境へ配って動くことを確かめ、その環境の配布物をリリースにする
+# （確かめたものと同じ配布物が、そのまま配置先へ置かれる）.
 # サービスのリポジトリの直下で実行する.
 #
 #   SWEKA_URL=https://sweka.example.com SWEKA_TOKEN=sweka_dt_... sweka/tools/release.sh [オプション]
@@ -11,6 +13,9 @@
 #   --note <文>       リリースのメモ
 #   --target <名前>   リリースを作ったあと、この配置先へデプロイを依頼する（承認が要る配置先は承認待ちで止まる）
 #   --wait            --target のデプロイが終わるまで待ち、成功でなければ 0 以外で終わる
+#   --preview <環境>  先にこのプレビュー環境へ配り（DB などは作り直す）、準備ができたらその配布物をリリースにする
+#   --smoke           --preview の環境で scripts/smoke.sh <URL> を流し、通ったときだけリリースにする
+#   --keep-preview    リリースにしたあとも --preview の環境を残す（既定は消す. 環境の数には上限がある）
 # 同じ中身のリリースがあれば、それを使う（作り直さない）. トークンは SWEKA_TOKEN から読み、コマンドラインには出さない.
 set -euo pipefail
 
@@ -19,7 +24,7 @@ PROG=release
 
 project=${SWEKA_PROJECT:-$(basename "$PWD")}
 deploy=${DEPLOY_YML:-.sbirds/deploy.yml}
-build=1 note="" target="" wait=0
+build=1 note="" target="" wait=0 preview="" smoke=0 keep=0
 while [ $# -gt 0 ]; do
   case $1 in
     --project) project=$2; shift ;;
@@ -28,28 +33,46 @@ while [ $# -gt 0 ]; do
     --note) note=$2; shift ;;
     --target) target=$2; shift ;;
     --wait) wait=1 ;;
-    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --preview) preview=$2; shift ;;
+    --smoke) smoke=1 ;;
+    --keep-preview) keep=1 ;;
+    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "知らないオプションです: $1" ;;
   esac
   shift
 done
 check_args "$project"
 [ $wait = 0 ] || [ -n "$target" ] || die "--wait は --target と一緒に使ってください"
+[ -n "$preview" ] || [ $smoke = 0 ] || die "--smoke は --preview と一緒に使ってください"
+[ -z "$preview" ] || [[ $preview =~ ^[a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?$ && $preview != *--* ]] \
+  || die "環境の名前に使えません: '$preview'（英小文字・数字・-、30 文字まで. -- と末尾の - は不可）"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 pack "$deploy" $build "$work/dist.tar.gz"
 
-query=""
-sha=$(git_sha)
-branch=$(git_branch)
-[ -n "$sha" ] && query="$query&sha=$sha"
-[ -n "$branch" ] && query="$query&ref=$(urlenc "$branch")"
-[ -n "$note" ] && query="$query&note=$(urlenc "$note")"
-echo "release: $(du -h "$work/dist.tar.gz" | cut -f1) を $project のリリースにします"
 rel=$work/release.json
-code=$(api -o "$rel" -w '%{http_code}' -X PUT -H 'Content-Type: application/gzip' -T "$work/dist.tar.gz" \
-  "$SWEKA_URL/api/projects/$project/releases?${query#&}") || die "sweka に届きませんでした"
+if [ -n "$preview" ]; then
+  # プレビューで確かめてから、その環境の配布物（いま動いているもの）をリリースにする
+  echo "release: $(du -h "$work/dist.tar.gz" | cut -f1) を $project/$preview に配って確かめます"
+  put_env "$project" "$preview" "$work/dist.tar.gz" true true "$work"
+  [ $smoke = 0 ] || run_smoke "$env_url" "$work"
+  code=$(api -o "$rel" -w '%{http_code}' -X POST \
+    "$SWEKA_URL/api/projects/$project/envs/$preview/release${note:+?note=$(urlenc "$note")}") || die "sweka に届きませんでした"
+  if [ $keep = 0 ]; then
+    api -o /dev/null -X DELETE "$SWEKA_URL/api/projects/$project/envs/$preview" || echo "release: $project/$preview を消せませんでした（あとで消してください）" >&2
+  fi
+else
+  query=""
+  sha=$(git_sha)
+  branch=$(git_branch)
+  [ -n "$sha" ] && query="$query&sha=$sha"
+  [ -n "$branch" ] && query="$query&ref=$(urlenc "$branch")"
+  [ -n "$note" ] && query="$query&note=$(urlenc "$note")"
+  echo "release: $(du -h "$work/dist.tar.gz" | cut -f1) を $project のリリースにします"
+  code=$(api -o "$rel" -w '%{http_code}' -X PUT -H 'Content-Type: application/gzip' -T "$work/dist.tar.gz" \
+    "$SWEKA_URL/api/projects/$project/releases?${query#&}") || die "sweka に届きませんでした"
+fi
 case $code in
   200|201) number=$(field "$rel" "d['number']")
            echo "release: r${number}（sha256 $(field "$rel" "d['sha256'][:12]")…）$( [ "$code" = 200 ] && echo '（同じ中身のリリースを使います）')" ;;

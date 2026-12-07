@@ -104,7 +104,10 @@ SWEKA_URL=... SWEKA_TOKEN=... ../sweka/tools/preview.sh pr-12 --smoke           
 
 同じ `deploy.yml` と同じ配布物（tar.gz）を、プレビュー → ステージング → 本番へ順に上げます。
 
-1. **リリースを作る**: プレビュー環境の画面の「この版をリリースにする」か、CI の main で `tools/release.sh`（`PUT /api/projects/<p>/releases`）。
+1. **リリースを作る**: プレビュー環境の画面の「この版をリリースにする」か、CI の main で `tools/release.sh --preview <環境> --smoke`。
+   `--preview` を付けると、先にその環境へ配って（DB などは作り直す）準備ができるのを待ち、`--smoke` なら `scripts/smoke.sh` も通してから、
+   その環境の配布物をリリースにします（`POST /api/projects/<p>/envs/<環境>/release`）。確かめたものと同じ配布物が配置先に置かれます。
+   リリースにしたあと、環境は消します（`--keep-preview` で残す）。`--preview` を付けなければ、確かめずにリリースにします（`PUT /api/projects/<p>/releases`）。
    リリースは共用の S3 の専用のバケット（`RELEASE_BUCKET`）に置き、番号（`r12`）を付けます。同じ中身（SHA-256）なら作り直さずに前のものを使います。
 2. **配置先を作る**: プロジェクトの「デプロイ」→「配置先」で、`staging`・`production` などを作り、ノード（機械）を足します。
    ノードを足すと agent のトークン（`sweka_ag_…`）を一度だけ見せます。`production` は既定で承認が要ります。「2 人の目」にすると依頼した本人は承認できません。
@@ -115,10 +118,11 @@ SWEKA_URL=... SWEKA_TOKEN=... ../sweka/tools/preview.sh pr-12 --smoke           
    1 台でも失敗したら残りを飛ばし、置き終えたノードを逆の順に前の版へ戻します（「切り戻し済み」）。
 
 ```bash
-SWEKA_URL=https://sweka.example.com SWEKA_TOKEN=sweka_dt_... ../sweka/tools/release.sh --target staging --wait
+SWEKA_URL=https://sweka.example.com SWEKA_TOKEN=sweka_dt_... ../sweka/tools/release.sh --preview release --smoke --target production
 ```
 
-- `tools/release.sh` のオプション: `--project`・`--deploy <deploy.yml>`・`--no-build`・`--note <文>`・`--target <配置先>`・`--wait`（成功でなければ 0 以外で終わる）。
+- `tools/release.sh` のオプション: `--project`・`--deploy <deploy.yml>`・`--no-build`・`--note <文>`・`--target <配置先>`・`--wait`（成功でなければ 0 以外で終わる）・
+  `--preview <環境>`（先にプレビューで確かめる）・`--smoke`（`--preview` の環境で `scripts/smoke.sh` を流す）・`--keep-preview`（環境を残す）。
 
 ### agent
 

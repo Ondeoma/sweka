@@ -39,3 +39,41 @@ api() { printf 'header = "Authorization: Bearer %s"\n' "$SWEKA_TOKEN" | curl -sS
 # いまのコミットとブランチ（git でなければ空）
 git_sha() { git rev-parse HEAD 2>/dev/null || true; }
 git_branch() { local b; b=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true); [ "$b" = HEAD ] || echo "$b"; }
+
+# 配布物をプレビュー環境に配る. 成功したら env_url に入口の URL を入れる. 失敗したら、アプリのログの末尾を出して止める.
+# 使い方: put_env <プロジェクト> <環境> <tar.gz> <reset: true/false> <wait: true/false> <作業ディレクトリ>
+put_env() {
+  local project=$1 env=$2 archive=$3 reset=$4 wait=$5 work=$6 query sha branch code result
+  query="reset=$reset&wait=$wait"
+  sha=$(git_sha)
+  branch=$(git_branch)
+  [ -n "$sha" ] && query="$query&sha=$sha"
+  [ -n "$branch" ] && query="$query&ref=$(urlenc "$branch")"
+  result=$work/env.json
+  code=$(api -o "$result" -w '%{http_code}' -X PUT -H 'Content-Type: application/gzip' -T "$archive" \
+    "$SWEKA_URL/api/projects/$project/envs/$env?$query") || die "sweka に届きませんでした"
+  case $code in
+    200|202)
+      env_url=$(field "$result" "d['env']['url']")
+      echo "$PROG: $project/$env は $(field "$result" "d['env']['status']")  $env_url"
+      ;;
+    422)
+      echo "$PROG: $project/$env に置けませんでした: $(field "$result" "d['env']['message']")" >&2
+      echo "---- アプリのログの末尾" >&2
+      field "$result" "d['logs']" >&2
+      exit 1
+      ;;
+    *) die "HTTP $code: $(field "$result" "d.get('message') or d.get('error')")" ;;
+  esac
+}
+
+# scripts/smoke.sh <URL> を流す. 入口を通るため、smoke.sh の curl すべてに X-Sweka-Token を付ける
+# （.curlrc は自分だけが読める作業ディレクトリに置く）. 使い方: run_smoke <URL> <作業ディレクトリ>
+run_smoke() {
+  local url=$1 work=$2
+  [ -x scripts/smoke.sh ] || die "scripts/smoke.sh がありません"
+  mkdir -m 700 "$work/curl"
+  (umask 077 && printf 'header = "X-Sweka-Token: %s"\n' "$SWEKA_TOKEN" > "$work/curl/.curlrc")
+  echo "$PROG: scripts/smoke.sh $url"
+  CURL_HOME="$work/curl" scripts/smoke.sh "$url"
+}

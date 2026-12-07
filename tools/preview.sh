@@ -51,36 +51,5 @@ trap 'rm -rf "$work"' EXIT
 pack "$deploy" $build "$work/dist.tar.gz"
 echo "preview: $(du -h "$work/dist.tar.gz" | cut -f1) を $project/$env_name に配ります"
 
-query="reset=$reset&wait=$wait"
-sha=$(git_sha)
-[ -n "$sha" ] && query="$query&sha=$sha"
-[ -n "$branch" ] && query="$query&ref=$(urlenc "$branch")"
-
-code=$(api -o "$work/result.json" -w '%{http_code}' -X PUT -H 'Content-Type: application/gzip' -T "$work/dist.tar.gz" \
-  "$SWEKA_URL/api/projects/$project/envs/$env_name?$query") || die "sweka に届きませんでした"
-
-result=$work/result.json
-case $code in
-  200|202)
-    url=$(field "$result" "d['env']['url']")
-    echo "preview: $(field "$result" "d['env']['status']")  $url"
-    ;;
-  422)
-    echo "preview: 失敗しました: $(field "$result" "d['env']['message']")" >&2
-    echo "---- アプリのログの末尾" >&2
-    field "$result" "d['logs']" >&2
-    exit 1
-    ;;
-  *)
-    die "HTTP $code: $(field "$result" "d.get('message') or d.get('error')")"
-    ;;
-esac
-
-if [ $smoke = 1 ]; then
-  [ -x scripts/smoke.sh ] || die "scripts/smoke.sh がありません"
-  # smoke.sh の curl すべてに X-Sweka-Token を付ける（入口を通るため）. ファイルは自分だけが読める場所に置く.
-  mkdir -m 700 "$work/curl"
-  (umask 077 && printf 'header = "X-Sweka-Token: %s"\n' "$SWEKA_TOKEN" > "$work/curl/.curlrc")
-  echo "preview: scripts/smoke.sh $url"
-  CURL_HOME="$work/curl" scripts/smoke.sh "$url"
-fi
+put_env "$project" "$env_name" "$work/dist.tar.gz" $reset $wait "$work"
+[ $smoke = 0 ] || run_smoke "$env_url" "$work"
