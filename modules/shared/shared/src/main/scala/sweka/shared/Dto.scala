@@ -253,6 +253,15 @@ final case class DeploymentDto(id: UUID,
 final case class RequestDeployReq(release: Int, target: String, note: Option[String] = None)
   derives Encoder.AsObject, Decoder
 
+/** まとめて承認するデプロイ（プロジェクトの名前と番号）. */
+final case class DeploymentRef(project: String, number: Int) derives Encoder.AsObject, Decoder
+
+final case class ApproveManyReq(items: List[DeploymentRef]) derives Encoder.AsObject, Decoder
+
+/** まとめて承認した結果（1 件ごと. 承認できなければ message に理由）. */
+final case class ApproveResultDto(project: String, number: Int, ok: Boolean, message: Option[String] = None)
+  derives Encoder.AsObject, Decoder
+
 /** agent の問い合わせ（ハートビートを兼ねる）. current は今の版（APP_DIR/current が指すリリースの ID）. */
 final case class AgentPollReq(current: Option[String], version: Option[String]) derives Encoder.AsObject, Decoder
 
@@ -333,4 +342,5 @@ object Paths {
   def env(project: String, env: String): String = s"/p/$project/e/$env"
   def deploys(project: String): String = s"/p/$project/deploy"
   def deployment(project: String, number: Int): String = s"/p/$project/deploy/$number"
+  val approvals: String = "/approvals"
 }

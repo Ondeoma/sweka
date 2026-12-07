@@ -302,6 +302,23 @@ final class DeployService(projects: ProjectService,
         }
     }
 
+  /** すべてのプロジェクトの承認待ち（見ている人が承認できるかも付ける）. */
+  def pendingAll(s: AuthSession): IO[List[DeploymentDto]] =
+    deploys.pendingAll.flatMap(rows =>
+      rows.groupBy(_.d.projectId).toList.flatTraverse((id, rs) =>
+        projects.byId(id).flatMap(_.fold(IO.pure(Nil))(dtos(_, Caller.Person(s), rs)))
+      )
+    ).map(_.sortBy(d => (d.project, d.number)))
+
+  /** まとめて承認する（画面のセッションからだけ）. 1 件ずつ approve と同じ確認をし、承認できないものは理由を返して飛ばす. */
+  def approveMany(s: AuthSession, items: List[DeploymentRef]): Res[List[ApproveResultDto]] =
+    if items.isEmpty || items.size > 100 then fail(ErrorCode.ApproveManyInvalid)
+    else
+      items.distinct.traverse(i =>
+        projects.withProject(i.project, Caller.Person(s), Need.Manage)(approve(_, Caller.Person(s), i.number))
+          .map(r => ApproveResultDto(i.project, i.number, r.isRight, r.left.toOption.map(_.message)))
+      ).map(Right(_))
+
   /** 取り消す（終わっていないもの. 実行中なら、待っているノードは飛ばす. 動いているノードの報告は記録だけする）. */
   def cancel(p: Project, c: Caller, number: Int): Res[DeploymentDto] =
     deploys.deployment(p.id, number).flatMap {

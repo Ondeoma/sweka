@@ -87,6 +87,7 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case ApproveSessionOnly
     extends ErrorCode("SWEKA-7023", 403, "承認は画面からだけ行えます（APIキー・デプロイトークン・MCP では承認できません）")
   case DeploymentFinished extends ErrorCode("SWEKA-7024", 409, "終わったデプロイは取り消せません")
+  case ApproveManyInvalid extends ErrorCode("SWEKA-7025", 400, "まとめて承認するデプロイを、1〜100 件で指定してください")
   case AgentTokenInvalid extends ErrorCode("SWEKA-8001", 401, "agent のトークンを Authorization: Bearer で指定してください")
   case AgentNotAssigned extends ErrorCode("SWEKA-8002", 409, "このノードの番のデプロイではありません")
   case AgentReleaseForbidden extends ErrorCode("SWEKA-8003", 403, "このノードに割り当てられていないリリースです")

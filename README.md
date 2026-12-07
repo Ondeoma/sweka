@@ -221,6 +221,8 @@ sweka を動かす機械には podman が要ります（sweka を動かす利用
 | `GET`・`POST /api/projects/{p}/deployments` | デプロイの一覧（`?target=&active=true`）・依頼（`{"release": 12, "target": "staging", "note": …}`） |
 | `GET /api/projects/{p}/deployments/{番号}` | デプロイの状態とノードごとの進み具合 |
 | `POST …/deployments/{番号}/approve` | 承認（画面のセッションからだけ。プロジェクトの管理者） |
+| `GET /api/deployments/pending` | すべてのプロジェクトの承認待ち（人だけ。`canApprove` で承認できるかが分かる） |
+| `POST /api/deployments/approve` | まとめて承認（`{"items": [{"project": "skea", "number": 12}, …]}`、100 件まで。画面のセッションからだけ。結果は 1 件ずつ `ok`・`message`） |
 | `POST …/deployments/{番号}/cancel` | 取り消し（実行中なら、いま置いているノードのあとを飛ばす） |
 | `POST /api/agent/poll`・`POST /api/agent/report`・`GET /api/agent/releases/{ID}` | agent 用（`Authorization: Bearer sweka_ag_…`） |
 | `POST /api/hooks/spiwakawaka/{p}` | spiwakawaka の Webhook（`X-Hub-Signature-256`）。プルリクエストを閉じたら `pr-<番号>` を消す |

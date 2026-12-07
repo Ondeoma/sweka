@@ -89,6 +89,9 @@ object Api extends sbirds.web.ApiBase {
     post[DeploymentDto](pr(project) + "/deployments", RequestDeployReq(release, target).asJson)
   def approve(project: String, number: Int): Future[DeploymentDto] =
     post[DeploymentDto](pr(project) + s"/deployments/$number/approve")
+  def pendingDeployments(): Future[List[DeploymentDto]] = get[List[DeploymentDto]]("/api/deployments/pending")
+  def approveMany(items: List[DeploymentRef]): Future[List[ApproveResultDto]] =
+    post[List[ApproveResultDto]]("/api/deployments/approve", ApproveManyReq(items).asJson)
   def cancelDeploy(project: String, number: Int): Future[DeploymentDto] =
     post[DeploymentDto](pr(project) + s"/deployments/$number/cancel")
 }

@@ -231,6 +231,62 @@ class DeployApiSpec extends ApiFixtures {
     }
   }
 
+  withDb("まとめて承認: プロジェクトをまたいで承認待ちを一覧し、選んだものを承認する. 画面のセッションからだけ. 承認できないものは理由を返す") {
+    xa =>
+      for {
+        e <- env(xa)
+        root <- admin(e, "まとめる人")
+        (p1, t1) <- setup(e, root)
+        (p2, t2) <- setup(e, root)
+        rootKey <- key(e, root)
+        cookie <- session(e, root)
+        _ <- target(e, p1, cookie, "production", List("app1"))
+        _ <- target(e, p2, cookie, "production", List("app1"))
+        (r1, _) <- release(e, p1, t1, "v1")
+        (r2, _) <- release(e, p2, t2, "v1")
+        n1 <- request(e, p1, rootKey, r1, "production").map(r => int(r._2, "number"))
+        n2 <- request(e, p2, rootKey, r2, "production").map(r => int(r._2, "number"))
+        before <- callAsSession(e, Method.GET, "/api/deployments/pending", cookie)
+        byKey <- call(
+          e,
+          Method.POST,
+          "/api/deployments/approve",
+          rootKey,
+          Some(Json.obj("items" -> List(Json.obj("project" -> p1.asJson, "number" -> n1.asJson)).asJson))
+        )
+        empty <-
+          callAsSession(e, Method.POST, "/api/deployments/approve", cookie, Some(Json.obj("items" -> Json.arr())))
+        items = List(p1 -> n1, p2 -> n2, p1 -> 999).map((p, n) => Json.obj("project" -> p.asJson, "number" -> n.asJson))
+        res <-
+          callAsSession(e, Method.POST, "/api/deployments/approve", cookie, Some(Json.obj("items" -> items.asJson)))
+        d1 <- deployment(e, p1, rootKey, n1)
+        after <- callAsSession(e, Method.GET, "/api/deployments/pending", cookie)
+      } yield {
+        def mine(j: Json) =
+          j.asArray.getOrElse(Vector.empty).filter(x => Set(p1, p2)(str(x, "project")))
+        assertEquals(
+          mine(before._2).map(x => (str(x, "project"), int(x, "number"), x.hcursor.get[Boolean]("canApprove"))),
+          Vector((p1, n1, Right(true)), (p2, n2, Right(true))).sortBy(_._1),
+          before._2.noSpaces
+        )
+        assertEquals(byKey._1, Status.Forbidden)
+        assertEquals(str(byKey._2, "code"), ErrorCode.ApproveSessionOnly.code)
+        assertEquals(empty._1, Status.BadRequest)
+        assertEquals(str(empty._2, "code"), ErrorCode.ApproveManyInvalid.code)
+        assertEquals(res._1, Status.Ok, res._2.noSpaces)
+        assertEquals(
+          res._2.asArray.map(_.map(x => x.hcursor.get[Boolean]("ok").toOption.get)),
+          Some(Vector(true, true, false))
+        )
+        assertEquals(
+          res._2.asArray.flatMap(_.last.hcursor.get[String]("message").toOption),
+          Some(ErrorCode.DeploymentNotFound.message)
+        )
+        assertEquals(str(d1, "status"), "running")
+        assertEquals(mine(after._2), Vector.empty)
+      }
+  }
+
   withDb("ノードは 1 台ずつ進む. agent のトークンは自分のノードの指示・報告・取り出しだけ. 失敗したら置き終えたノードを戻す") { xa =>
     for {
       e <- env(xa)

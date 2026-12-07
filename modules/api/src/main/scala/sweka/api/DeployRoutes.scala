@@ -31,6 +31,8 @@ final class DeployRoutes(projects: ProjectService,
     case req @ POST -> Root / "api" / "projects" / p / "targets" / t / "nodes" / n / "token" =>
       postNodeToken(req, p, t, n)
     case req @ DELETE -> Root / "api" / "projects" / p / "targets" / t / "nodes" / n => deleteNode(req, p, t, n)
+    case req @ GET -> Root / "api" / "deployments" / "pending" => getPendingAll(req)
+    case req @ POST -> Root / "api" / "deployments" / "approve" => postApproveMany(req)
     case req @ GET -> Root / "api" / "projects" / p / "deployments" => getDeployments(req, p)
     case req @ POST -> Root / "api" / "projects" / p / "deployments" => postDeployment(req, p)
     case req @ GET -> Root / "api" / "projects" / p / "deployments" / IntVar(n) => getDeployment(req, p, n)
@@ -134,6 +136,21 @@ final class DeployRoutes(projects: ProjectService,
     callerOf(req) {
       case Caller.Person(s) if s.isSession =>
         okJson(projects.withProject(p, Caller.Person(s), Need.Manage)(deploys.approve(_, Caller.Person(s), n)))
+      case _ => fail(AppError(ErrorCode.ApproveSessionOnly))
+    }
+
+  /** すべてのプロジェクトの承認待ち（人だけ. デプロイトークンは自分のプロジェクトの一覧を使う）. */
+  private def getPendingAll(req: Request[IO]): IO[Response[IO]] =
+    callerOf(req) {
+      case Caller.Person(s) => deploys.pendingAll(s).flatMap(Ok(_))
+      case _ => fail(AppError(ErrorCode.ApproveSessionOnly))
+    }
+
+  /** まとめて承認する（画面のセッションからだけ）. 結果は 1 件ずつ返す. */
+  private def postApproveMany(req: Request[IO]): IO[Response[IO]] =
+    callerOf(req) {
+      case Caller.Person(s) if s.isSession =>
+        body[ApproveManyReq](req)(r => okJson(deploys.approveMany(s, r.items)))
       case _ => fail(AppError(ErrorCode.ApproveSessionOnly))
     }
 

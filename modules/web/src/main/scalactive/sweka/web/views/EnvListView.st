@@ -65,7 +65,7 @@ def sha(e: EnvDto): String = e.sha.map(_.take(8)).getOrElse("")
 
     <div v-if="pendingTotal(s).v > 0 || failedEnvs(s).v > 0" class="attention row">
       <b>対応が要るものがあります:</b>
-      <span v-if="pendingTotal(s).v > 0" class="badge warn">承認待ちのデプロイ {{ pendingTotal(s) }} 件</span>
+      <RouterLink v-if="pendingTotal(s).v > 0" :to="Paths.approvals" class="badge warn">承認待ちのデプロイ {{ pendingTotal(s) }} 件</RouterLink>
       <a v-if="failedEnvs(s).v > 0" href="#" class="badge danger" @click.prevent='s.status := EnvStatus.Failed'>失敗した環境 {{ failedEnvs(s) }} 件</a>
     </div>
 

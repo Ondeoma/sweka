@@ -19,6 +19,7 @@ val routes: PathPatternRoutes = List(
   ("/p/:name/settings", r => ProjectSettingsView(name = r.pathname.groups("name"))),
   ("/p/:name/deploy", r => DeployView(name = r.pathname.groups("name"))),
   ("/p/:name/deploy/:n", r => DeploymentView(project = r.pathname.groups("name"), number = r.pathname.groups("n").toIntOption.getOrElse(0))),
+  ("/approvals", _ => ApprovalsView()),
   ("/settings", _ => MySettingsView()),
   ("/admin", _ => AdminView()),
 )

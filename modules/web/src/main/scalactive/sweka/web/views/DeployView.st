@@ -107,6 +107,7 @@ def current(t: TargetDto): String = t.current.map(DeployLabel.release).getOrElse
     </div>
 
     <section v-if='s.tab.mapC(_ == "deploys")' class="panel">
+      <p v-if="pending(s).v > 0" class="small">承認待ちが {{ pending(s) }} 件あります。<RouterLink :to="Paths.approvals">ほかのプロジェクトの分とまとめて承認する</RouterLink></p>
       <div class="table-wrap">
         <table class="list">
           <thead><tr><th>#</th><th>配置先</th><th>リリース</th><th>状態</th><th class="hide-sp">依頼</th><th>時刻</th></tr></thead>

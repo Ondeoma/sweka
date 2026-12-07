@@ -311,6 +311,10 @@ final class DeployStore(xa: Transactor[IO]) extends TxStore(xa) {
     ).to[List]
   )
 
+  /** すべてのプロジェクトの承認待ち（プロジェクトの名前・番号の順）. */
+  def pendingAll: IO[List[DeploymentRow]] =
+    tx(deploymentQuery(fr"where d.status = ${DeployState.Pending} order by p.name, d.number").to[List])
+
   /** 手順（デプロイごと. 位置の順）. */
   def steps(ids: List[UUID]): IO[Map[UUID, List[StepRow]]] =
     ids.toNel.fold(IO.pure(Map.empty[UUID, List[StepRow]]))(nel =>
