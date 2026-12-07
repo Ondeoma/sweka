@@ -35,6 +35,15 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
           returning id, sub, name, email, avatar_url, is_admin, disabled, timezone""".query[User].option
   )
 
+  /**
+   * まだログインしたことのない IdP の利用者を、プロジェクトの管理者の候補に出せるよう先に登録する（すでにあれば何もしない）。
+   * ログインしたときに upsert が名前・アイコン・最後のログインを入れる。
+   */
+  def preRegister(sub: String, name: String, email: Option[String]): IO[Unit] = tx(
+    sql"""insert into app_user (id, sub, name, email) values (${UUID.randomUUID()}, $sub, $name, $email)
+          on conflict (sub) do nothing""".update.run
+  ).void
+
   def find(id: UUID): IO[Option[User]] = tx(findC(id))
 
   def findC(id: UUID): ConnectionIO[Option[User]] =

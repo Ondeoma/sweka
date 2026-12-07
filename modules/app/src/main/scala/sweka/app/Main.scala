@@ -10,7 +10,7 @@ import org.http4s.client.Client
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import sweka.api.*
-import sbirds.auth.{OidcClient, OidcConfig}
+import sbirds.auth.{IdpDirectory, OidcClient, OidcConfig}
 import sweka.core.ErrorCode
 import sbirds.http.{Errors, Health, JdkWebSocket, Spa}
 import sweka.db.*
@@ -98,7 +98,7 @@ object Main extends IOApp.Simple {
           ) <+>
             new AuthRoutes(oidc, users, activity, sess, cfg.api).routes <+>
             gateway.routes <+>
-            new UserRoutes(users, activity, sess).routes <+>
+            new UserRoutes(users, activity, new IdpDirectory(http, cfg.oidc), sess).routes <+>
             new ProjectRoutes(projectSvc, sess).routes <+>
             new EnvRoutes(projectSvc, envSvc, sess).routes <+>
             new DeployRoutes(projectSvc, envSvc, releaseSvc, deploySvc, sess).routes <+>

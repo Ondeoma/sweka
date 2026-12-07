@@ -145,7 +145,8 @@ trait ApiFixtures extends DbSuite {
       rsvc = new ReleaseService(deploys, esvc, activity, buckets, ReleaseConfig(keep = 2), work)
       psvc = new ProjectService(projects, activity, cfg.publicUrl, rsvc.removeProject)
       dsvc = new DeployService(psvc, deploys, rsvc, activity, notifier, cfg.publicUrl)
-      rest = new UserRoutes(users, activity, sess).routes <+> new ProjectRoutes(psvc, sess).routes <+>
+      rest = new UserRoutes(users, activity, sbirds.auth.IdpDirectory.none, sess).routes <+>
+        new ProjectRoutes(psvc, sess).routes <+>
         new EnvRoutes(psvc, esvc, sess).routes <+> new DeployRoutes(psvc, esvc, rsvc, dsvc, sess).routes <+>
         new AgentRoutes(dsvc, sess).routes <+> new HookRoutes(projects, esvc).routes <+> gateway.routes
       main = Guards(rest <+> new McpRoutes(rest, sess).routes, cfg).orNotFound

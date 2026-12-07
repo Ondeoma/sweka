@@ -5,7 +5,7 @@ import io.circe.Json
 import io.circe.syntax.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
-import sbirds.auth.Crypto
+import sbirds.auth.{Crypto, IdpDirectory}
 import sweka.auth.ApiKeys
 import sweka.core.*
 import sweka.db.*
@@ -15,7 +15,8 @@ import java.time.Instant
 import java.util.UUID
 
 /** 自分の情報・APIキー、ユーザーの一覧、管理画面（ユーザー・監査ログ）。 */
-final class UserRoutes(users: UserStore, activity: ActivityStore, val sessions: SessionAuth) extends RouteSupport {
+final class UserRoutes(users: UserStore, activity: ActivityStore, idp: IdpDirectory, val sessions: SessionAuth)
+  extends RouteSupport {
 
   val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
     case req @ GET -> Root / "api" / "me" => getMe(req)
@@ -65,11 +66,14 @@ final class UserRoutes(users: UserStore, activity: ActivityStore, val sessions: 
     )
 
   private def getUsers(req: Request[IO]): IO[Response[IO]] =
-    authed(req)(_ =>
-      users.list(param(req, "q"), includeDisabled = false, intParam(req, "limit", 50, 500)).flatMap(us =>
-        Ok(us.map(u => UserBrief(u.id, u.name, u.avatarUrl)))
-      )
-    )
+    authed(req) { _ =>
+      val q = param(req, "q")
+      // IdP にいて、まだ sweka にログインしたことのない人も候補に出す（先に登録して、ほかの利用者と同じに扱う）
+      idp.preload(q.getOrElse(""))(u => users.preRegister(u.sub, u.name, u.email)) *>
+        users.list(q, includeDisabled = false, intParam(req, "limit", 50, 500)).flatMap(us =>
+          Ok(us.map(u => UserBrief(u.id, u.name, u.avatarUrl)))
+        )
+    }
 
   private def getAdminUsers(req: Request[IO]): IO[Response[IO]] =
     admin(req)(_ => users.list(param(req, "q"), includeDisabled = true, 2000).flatMap(Ok(_)))
