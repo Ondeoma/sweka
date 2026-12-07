@@ -111,8 +111,8 @@ def current(t: TargetDto): String = t.current.map(DeployLabel.release).getOrElse
         <table class="list">
           <thead><tr><th>#</th><th>配置先</th><th>リリース</th><th>状態</th><th class="hide-sp">依頼</th><th>時刻</th></tr></thead>
           <tbody>
-            <tr v-for="d in s.deployments" :key="d.id">
-              <td><RouterLink :to="Paths.deployment(d.project, d.number)">#{{ d.number }}</RouterLink></td>
+            <tr v-for="d in s.deployments" :key="d.id" class="clickable" :title='s"#${d.number} の詳細を開く"' @click="Router.go(Paths.deployment(d.project, d.number))">
+              <td class="num">#{{ d.number }}</td>
               <td class="mono">{{ d.target }}</td>
               <td class="mono small">{{ DeployLabel.release(d.release) }}</td>
               <td class="nowrap"><span :class="DeployLabel.badge(d.status)">{{ DeployLabel.state(d.status) }}</span></td>
@@ -191,6 +191,7 @@ def current(t: TargetDto): String = t.current.map(DeployLabel.release).getOrElse
 </template>
 
 <style scoped>
+.num { color: var(--accent); font-weight: 600; white-space: nowrap; }
 .head { gap: .5rem; flex-wrap: wrap; }
 .tabs { display: flex; gap: .3rem; margin: 1rem 0 .6rem; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .tab { border: none; background: none; border-bottom: 2px solid transparent; border-radius: 0; padding: .5rem .8rem; }

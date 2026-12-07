@@ -78,13 +78,15 @@ def sha(e: EnvDto): String = e.sha.map(_.take(8)).getOrElse("")
     </div>
 
     <section v-for="g in groups(s)" :key="g._1.id" :class='if (needsAction(s, g._1).v) "panel project action" else "panel project"'>
-      <div class="row">
+      <div class="row head-link clickable" :title='s"${g._1.name} のデプロイを開く"' @click="Router.go(Paths.deploys(g._1.name))">
         <h2 class="grow name">{{ g._1.name }} <span class="muted small">{{ g._1.repo }}</span>
           <span class="muted small count">{{ if (g._2.isEmpty) "環境なし" else s"${g._2.size} 件" }}</span>
-          <RouterLink v-if="g._1.pending > 0" :to="Paths.deploys(g._1.name)" class="badge warn">承認待ち {{ g._1.pending }}</RouterLink>
+          <span v-if="g._1.pending > 0" class="badge warn">承認待ち {{ g._1.pending }}</span>
           <span v-if="failedIn(s, g._1).v > 0" class="badge danger">失敗 {{ failedIn(s, g._1) }}</span></h2>
-        <RouterLink :to="Paths.deploys(g._1.name)" class="btn small">デプロイ</RouterLink>
-        <RouterLink :to="Paths.projectSettings(g._1.name)" class="btn small">{{ if (g._1.canManage) "設定" else "詳細" }}</RouterLink>
+        <div class="split">
+          <button type="button" class="small" @click.stop="Router.go(Paths.deploys(g._1.name))">デプロイ</button>
+          <button type="button" class="small" @click.stop="Router.go(Paths.projectSettings(g._1.name))">{{ if (g._1.canManage) "設定" else "詳細" }}</button>
+        </div>
       </div>
       <div v-if="g._2.nonEmpty" class="table-wrap">
         <table class="list">
@@ -139,11 +141,17 @@ def sha(e: EnvDto): String = e.sha.map(_.take(8)).getOrElse("")
 .project { margin: .5rem 0 0; padding: .5rem .8rem; }
 .project h2 { margin: 0; font-size: 1rem; }
 .project .count { margin: 0 .4rem; }
-.project h2 .badge { margin-left: .3rem; vertical-align: middle; text-decoration: none; }
+.project h2 .badge { margin-left: .3rem; vertical-align: middle; }
+.head-link { cursor: pointer; margin: -.5rem -.8rem; padding: .5rem .8rem; border-radius: 10px; }
+.head-link:hover { background: var(--hover); }
+.project .table-wrap { margin-top: .9rem; }
+.split { display: inline-flex; }
+.split button { border-radius: 0; }
+.split button:first-child { border-radius: 7px 0 0 7px; }
+.split button:last-child { border-radius: 0 7px 7px 0; margin-left: -1px; }
 .project.action { border-color: var(--warn); }
 .attention { margin: .8rem 0 0; padding: .5rem .8rem; border: 1px solid var(--warn); border-radius: 10px; gap: .5rem; font-size: .9rem; }
 .attention a.badge { text-decoration: none; }
-.project .table-wrap { margin-top: .4rem; }
 .project table.list td, .project table.list th { padding-top: .3rem; padding-bottom: .3rem; }
 .name { word-break: break-all; }
 .actions { text-align: right; }
