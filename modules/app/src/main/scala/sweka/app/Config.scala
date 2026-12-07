@@ -98,6 +98,8 @@ object Config {
         else sbirds.net.NetGuard.Allow.PublicOnly
       )
       rate <- RateLimitConfig.fromEnv()
+      // 待ち受けるアドレス（BIND_HOST. 既定 0.0.0.0. 開発用のログインのときは 127.0.0.1）
+      bind <- bindHost(devLogin)
       tz <- opt("TIMEZONE").getOrElse("Asia/Tokyo") match {
         case z if scala.util.Try(java.time.ZoneId.of(z)).isSuccess => Right(z)
         case z => Left(s"TIMEZONE が正しくありません: $z（例: Asia/Tokyo）")
@@ -119,6 +121,7 @@ object Config {
         ),
         staticDir = opt("STATIC_DIR"),
         preview = preview,
+        bindHost = bind,
         release = ReleaseConfig(
           bucket,
           int("RELEASE_KEEP").getOrElse(ReleaseConfig().keep).max(1),

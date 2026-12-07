@@ -27,7 +27,8 @@ final case class AppConfig(port: Int,
                            release: ReleaseConfig,
                            outbound: sbirds.net.NetGuard.Policy,
                            podman: List[String],
-                           nodeId: String)
+                           nodeId: String,
+                           bindHost: com.comcast.ip4s.Host)
 
 object Main extends IOApp.Simple {
 
@@ -43,7 +44,7 @@ object Main extends IOApp.Simple {
   def run: IO[Unit] =
     for {
       cfg <- Config.load
-      n <- migrateWithRetry(cfg)
+      n <- Database.migrateWithRetry(cfg.db)
       _ <- sbirds.observe.Log.println(s"[sweka] database migrated ($n migration(s) applied); node ${cfg.nodeId}")
       _ <- (for {
         _ <- Telemetry.resource("sweka", version, runtime)
@@ -116,7 +117,7 @@ object Main extends IOApp.Simple {
         )
         _ <- EmberServerBuilder.default[IO]
           // 開発用のログイン（名前だけで入れる）のときは、同じ LAN からも入れないよう、この機械の中だけで待ち受ける
-          .withHost(if (cfg.api.devLogin) ipv4"127.0.0.1" else ipv4"0.0.0.0")
+          .withHost(cfg.bindHost)
           .withPort(Port.fromInt(cfg.port).getOrElse(port"8080"))
           .withShutdownTimeout(5.seconds)
           // 入口（環境のホスト宛て）は Guards の外に置く（環境のアプリの応答・本文の大きさに手を加えない）
@@ -127,15 +128,6 @@ object Main extends IOApp.Simple {
         ))
       } yield ()).useForever
     } yield ()
-
-  /** DB（プライマリ）が使えるまで待ってからマイグレーションする。複数ノード同時起動でも Flyway のロックで1回だけ適用される。 */
-  private def migrateWithRetry(cfg: AppConfig, attempt: Int = 1): IO[Int] =
-    Database.migrate(cfg.db).handleErrorWith { e =>
-      if attempt >= 60 then IO.raiseError(e)
-      else
-        sbirds.observe.Log.println(s"[sweka] database not ready (${e.getMessage.take(120)}); retry $attempt/60") *>
-          IO.sleep(2.seconds) *> migrateWithRetry(cfg, attempt + 1)
-    }
 
   /** 環境のアプリの health を確かめる（<PODMAN_ADDR>:<ポート><パス> に GET. つながらなければ None）. */
   private def probe(client: Client[IO], host: String)(port: Int, path: String): IO[Option[Int]] =

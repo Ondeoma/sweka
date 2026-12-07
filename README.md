@@ -163,6 +163,7 @@ sweka を動かす機械には podman が要ります（sweka を動かす利用
 | `PREVIEW_SCHEME` | 環境の URL の scheme（既定 `https`。`http` は開発用のログインか localhost のときだけ） |
 | `PREVIEW_PORT` | 環境の URL に付けるポート（既定なし。`PREVIEW_DOMAIN=localhost` なら `HTTP_PORT`） |
 | `HTTP_PORT` | 待ち受けるポート（既定 8080） |
+| `BIND_HOST` | 待ち受けるアドレス（既定 `0.0.0.0`。`DEV_LOGIN` のときは既定 `127.0.0.1`） |
 | `STATIC_DIR` | ビルドした画面（`dist/static`）。指定すると画面も配信する |
 | `WORK_DIR` | 配布物を受け取り、展開する場所（既定 `/var/lib/sweka`。`:`・`,` は使えない） |
 | `PODMAN` | podman のコマンド（既定 `podman`。空白で区切って `podman --connection other` のようにも書ける） |
