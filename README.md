@@ -10,7 +10,7 @@ push した版を、本番と同じ配布物（`scripts/dist.sh` の `dist/`）�
 - **動かし方の記述**: 各リポジトリの `.sbirds/deploy.yml`（起動するクラス・ポート・health・環境変数. 配布物と一緒に受け取る）
 - **入口**: sweka のログイン（sruru）で通すか、`X-Sweka-Token` ヘッダーに API キー・デプロイトークンを付けて通します。どちらもアプリへは渡しません。
   環境の中では `DEV_LOGIN` を使えます
-- **後始末**: プルリクエストを閉じたら（spiwakawaka の Webhook）消します。`IDLE_DAYS` 日使われない環境も消します。sweka が落ちた跡（pod・ボリューム・バケット）は起動時に片付けます
+- **後始末**: プルリクエストを閉じたら（spiwakawaka・GitHub・Forgejo・Gitea の Webhook）消します。`IDLE_DAYS` 日使われない環境も消します。sweka が落ちた跡（pod・ボリューム・バケット）は起動時に片付けます
 - **デプロイの窓口**: プレビューで確かめた配布物を「リリース」にして、ステージング・本番などの「配置先」へ同じものを置きます。
   配置先の機械では agent（`sweka.agent.Main`）が置くべき版を取りに来て、1 台ずつ入れ替えます（失敗したら前の版に戻す）。
   承認が要る配置先（本番は既定で要る）は、プロジェクトの管理者が画面で承認するまで動きません。sweka は記録・承認・指示だけをし、本番の秘密や機械の権限を持ちません
@@ -77,7 +77,7 @@ podman・S3・stui は偽物（`FakePodman`・`FakeBuckets`・`FakeNotifier`）�
 サービスのリポジトリに `.sbirds/deploy.yml` を置き、リポジトリの直下で `tools/preview.sh` を実行します。
 
 ```yaml
-main: skea.app.Main           # 起動するクラス（java -cp '/app/lib/*' <main>）
+main: skea.app.Main           # 起動するクラス（java -cp '/app/lib/*' <main>）. command と、どちらか一方
 port: 8090                    # アプリが待ち受けるポート（HTTP_PORT として渡す）
 health: /healthz              # 準備ができたかを確かめるパス（2xx・3xx）
 memory: 768                   # アプリのメモリの上限（MB）
@@ -89,12 +89,26 @@ preview:
     APP_SECRET: ${random}     # ${public_url}・${random}・${env} を置き換える
 ```
 
+JVM でないアプリは、`main` の代わりに `command`（起動するコマンドの引数の並び）と `image`（プレビューで動かすイメージ）を書きます。
+
+```yaml
+image: docker.io/library/node:22-slim   # 省くと sweka の APP_IMAGE（Java）. sweka の APP_IMAGES で許したものだけ
+command: [node, server.js]              # 配布物は /app に読み込み専用で載り、/app で動かす（シェルは通さない）
+port: 3000
+health: /healthz
+static: false
+```
+
+- `command` のときは、配布物に `lib/` は要りません。アプリは `HTTP_PORT` で待ち受け、`/app` には書き込めません（書くなら `/tmp`）。
+- 権限はすべて落として動かします（`--cap-drop all`・`no-new-privileges`）。1024 未満のポートは使えません。
+- ほかの言語のリポジトリでは、`SWEKA_BUILD`（配布物を作るコマンド。既定 `scripts/dist.sh`）と `SWEKA_DIST`（配布物のディレクトリ。既定 `dist`）で `tools/preview.sh`・`tools/release.sh` に合わせます。
+
 ```bash
 SWEKA_URL=https://sweka.example.com SWEKA_TOKEN=sweka_dt_... ../sweka/tools/preview.sh            # 環境の名前はブランチから
 SWEKA_URL=... SWEKA_TOKEN=... ../sweka/tools/preview.sh pr-12 --smoke                              # 配ったあと scripts/smoke.sh <URL> を流す
 ```
 
-- `scripts/dist.sh` を実行し、`dist/` の中身と `.sbirds/deploy.yml` を tar.gz にして `PUT /api/projects/<p>/envs/<環境>` に送ります。
+- `scripts/dist.sh`（`SWEKA_BUILD`）を実行し、`dist/`（`SWEKA_DIST`）の中身と `.sbirds/deploy.yml` を tar.gz にして `PUT /api/projects/<p>/envs/<環境>` に送ります。
   準備ができたら URL を出し、失敗したら理由とアプリのログの末尾を出して、0 以外で終わります。
 - オプション: `--project`（既定はディレクトリの名前）・`--deploy <deploy.yml>`・`--no-build`・`--reset`（DB とバケットを作り直す）・`--no-wait`・`--smoke`。
 - `--smoke` は、`X-Sweka-Token` を付ける `.curlrc` を一時ディレクトリに作り、`CURL_HOME` で `scripts/smoke.sh` の curl に読ませます。
@@ -137,7 +151,7 @@ SWEKA_URL=https://sweka.example.com SWEKA_AGENT_TOKEN=sweka_ag_... APP_DIR=/srv/
 | `SWEKA_URL` | sweka の URL（必須。`https://`。`http://` はこの機械の中〈localhost・127.0.0.1〉の sweka だけ） |
 | `SWEKA_AGENT_TOKEN` | このノードの agent のトークン（必須。`sweka_ag_…`。1 つのノードにだけ効く） |
 | `APP_DIR` | アプリを置く場所（必須）。`releases/<リリースの ID>/` に展開し、`current` のリンクを差し替える |
-| `RESTART_CMD` | 入れ替えたあとに動かすコマンド（必須。`sh -c` で `APP_DIR` の中で動かす）。`APP_DIR`・`SWEKA_RELEASE`・`SWEKA_RELEASE_DIR`・`APP_MAIN`・`APP_PORT` を渡す（`SWEKA_AGENT_TOKEN` は渡さない） |
+| `RESTART_CMD` | 入れ替えたあとに動かすコマンド（必須。`sh -c` で `APP_DIR` の中で動かす）。`APP_DIR`・`SWEKA_RELEASE`・`SWEKA_RELEASE_DIR`・`APP_MAIN`・`APP_PORT` を渡す。`command` のアプリなら `APP_COMMAND`（sh 用に引用した 1 行。`eval "exec $APP_COMMAND"` で動かせる）、`image` があれば `APP_IMAGE` も（`SWEKA_AGENT_TOKEN` は渡さない） |
 | `HEALTH_URL` | 入れ替えたあとに確かめる URL（既定 `http://127.0.0.1:<deploy.yml の port><health>`） |
 | `POLL_INTERVAL` | 問い合わせの間隔（秒。既定 15） |
 | `HEALTH_TIMEOUT`・`RESTART_TIMEOUT` | health を待つ秒数（既定 180）・`RESTART_CMD` を待つ秒数（既定 300） |
@@ -172,6 +186,7 @@ sweka を動かす機械には podman が要ります（sweka を動かす利用
 | `WORK_DIR` | 配布物を受け取り、展開する場所（既定 `/var/lib/sweka`。`:`・`,` は使えない） |
 | `PODMAN` | podman のコマンド（既定 `podman`。空白で区切って `podman --connection other` のようにも書ける） |
 | `APP_IMAGE`・`PG_IMAGE`・`RELAY_IMAGE` | アプリ（既定 `eclipse-temurin:25-jre`）・PostgreSQL（既定 `groonga/pgroonga:4.1.0-alpine-17-slim`。PGroonga を使うサービスがあるため）・中継（既定 `busybox:1.37`）のイメージ |
+| `APP_IMAGES` | `deploy.yml` の `image` に許すイメージ（`,` 区切り。末尾が `/` なら頭が一致するもの。既定 `docker.io/library/`。`APP_IMAGE` はいつも許す） |
 | `S3_ENDPOINT`・`S3_ACCESS_KEY`・`S3_SECRET_KEY`・`S3_REGION` | 共用の S3（バケットを作る・消す権限が要る）。無ければ `preview.s3: true` の配布を断る |
 | `S3_PUBLIC_ENDPOINT` | 環境の中から見た共用の S3 の URL（既定 `http://host.containers.internal:<S3 のポート>`） |
 | `PREVIEW_S3_ACCESS_KEY`・`PREVIEW_S3_SECRET_KEY` | 環境のアプリに渡す S3 の鍵（勧める）。環境のバケットを作るときに、バケットのポリシーでこの鍵にそのバケットの中身の読み書きだけを許す。無ければ sweka の鍵をそのまま渡す（リリースのバケットにも届く） |
@@ -225,7 +240,7 @@ sweka を動かす機械には podman が要ります（sweka を動かす利用
 | `POST /api/deployments/approve` | まとめて承認（`{"items": [{"project": "skea", "number": 12}, …]}`、100 件まで。画面のセッションからだけ。結果は 1 件ずつ `ok`・`message`） |
 | `POST …/deployments/{番号}/cancel` | 取り消し（実行中なら、いま置いているノードのあとを飛ばす） |
 | `POST /api/agent/poll`・`POST /api/agent/report`・`GET /api/agent/releases/{ID}` | agent 用（`Authorization: Bearer sweka_ag_…`） |
-| `POST /api/hooks/spiwakawaka/{p}` | spiwakawaka の Webhook（`X-Hub-Signature-256`）。プルリクエストを閉じたら `pr-<番号>` を消す |
+| `POST /api/hooks/git/{p}` | spiwakawaka・GitHub・Forgejo・Gitea の Webhook（`X-Hub-Signature-256`。本文は JSON か、GitHub の form〈`payload=`〉）。プルリクエストを閉じたら `pr-<番号>` を消す。前の URL の `/api/hooks/spiwakawaka/{p}` も受ける |
 | `POST /mcp` | MCP（`list_envs`・`get_env`・`env_logs`・`env_sql`・`delete_env`・`list_releases`・`list_deployments`・`get_deployment`・`request_deploy`） |
 
 ```bash

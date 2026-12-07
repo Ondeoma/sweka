@@ -93,12 +93,12 @@ def regenerate(s: State, props: Props): Unit = {
   def go(): Unit = Toasts.report(Api.regenerateHookSecret(props.name)) { h =>
     s.hook := Some(h); reloadProject(s, props); loadAudit(s, props)
   }
-  if (s.project.v.exists(_.hookSecretSet)) Dialog.confirm("Webhook の秘密を作り直しますか？spiwakawaka に登録した秘密も、新しいものに変える必要があります。", "作り直す")(go())
+  if (s.project.v.exists(_.hookSecretSet)) Dialog.confirm("Webhook の秘密を作り直しますか？リポジトリに登録した秘密も、新しいものに変える必要があります。", "作り直す")(go())
   else go()
 }
 
 def clearHook(s: State, props: Props): Unit =
-  Dialog.confirm("Webhook の秘密を消しますか？spiwakawaka からの Webhook を受け付けなくなります（プルリクエストを閉じても環境が消えません）。", "消す") {
+  Dialog.confirm("Webhook の秘密を消しますか？リポジトリからの Webhook を受け付けなくなります（プルリクエストを閉じても環境が消えません）。", "消す") {
     Toasts.report(Api.clearHookSecret(props.name)) { _ => Toasts.show("Webhook の秘密を消しました"); reloadProject(s, props) }
   }
 
@@ -131,7 +131,7 @@ def deleteProject(s: State, props: Props): Unit =
     <section v-if="manage(s)" class="panel">
       <h2>リポジトリ</h2>
       <form class="row" @submit.prevent="saveRepo(s, props)">
-        <input type="text" v-model="s.repo" placeholder="spiwakawaka のリポジトリ（例: ondeoma/skea）" maxlength="200" class="grow mono" aria-label="リポジトリ" spellcheck="false">
+        <input type="text" v-model="s.repo" placeholder="リポジトリ（例: ondeoma/skea。大文字小文字は区別しない）" maxlength="200" class="grow mono" aria-label="リポジトリ" spellcheck="false">
         <button type="submit" class="primary" :disabled="!repoDirty(s).v || !repoOk(s).v || s.saveRepo.busy.v">保存</button>
       </form>
       <p v-if="!repoOk(s).v" class="error small">&lt;名前空間&gt;/&lt;名前&gt; の形にしてください</p>
@@ -185,11 +185,11 @@ def deleteProject(s: State, props: Props): Unit =
     </section>
 
     <section v-if="manage(s)" class="panel">
-      <h2>spiwakawaka の Webhook</h2>
-      <p class="muted small">リポジトリの Webhook（イベント: プルリクエスト）に登録すると、プルリクエストを閉じたとき（マージを含む）に環境 <code>pr-&lt;番号&gt;</code> を消します。
+      <h2>リポジトリの Webhook</h2>
+      <p class="muted small">spiwakawaka・GitHub・Forgejo・Gitea のリポジトリの Webhook（イベント: プルリクエスト。GitHub の Content type は JSON・form のどちらでも可）に登録すると、プルリクエストを閉じたとき（マージを含む）に環境 <code>pr-&lt;番号&gt;</code> を消します。
         署名（X-Hub-Signature-256）を確かめるので、秘密も登録してください。</p>
       <p class="small">状態: <span :class='if (s.project.v.exists(_.hookSecretSet)) "badge ok" else "badge"'>{{ if (s.project.v.exists(_.hookSecretSet)) "秘密を設定済み" else "未設定" }}</span></p>
-      <OnceBox v-if="s.hook.mapC(_.isDefined)" message="Webhook の秘密を作りました。" :rows="hookRows(s).v" note="spiwakawaka のリポジトリの設定 → Webhook に、この URL と秘密を登録してください。" :onClose="_ => s.hook := None" />
+      <OnceBox v-if="s.hook.mapC(_.isDefined)" message="Webhook の秘密を作りました。" :rows="hookRows(s).v" note="リポジトリの設定 → Webhook に、この URL と秘密を登録してください。" :onClose="_ => s.hook := None" />
       <div class="row">
         <button class="primary" @click="regenerate(s, props)">{{ if (s.project.v.exists(_.hookSecretSet)) "秘密を作り直す" else "秘密を作る" }}</button>
         <button v-if="s.project.v.exists(_.hookSecretSet)" class="danger" @click="clearHook(s, props)">秘密を消す</button>

@@ -12,20 +12,27 @@ check_args() {
     || die "プロジェクトの名前に使えません: '$1'（英小文字・数字・-、30 文字まで. 先頭は英小文字. -- と末尾の - は不可）"
 }
 
-# dist/ の中身と deploy.yml を tar.gz に固める（build=1 なら先に scripts/dist.sh. macOS の拡張属性のファイルは入れない）
+# 配布物のディレクトリの中身と deploy.yml を tar.gz に固める（macOS の拡張属性のファイルは入れない）.
+# build=1 なら先に SWEKA_BUILD（既定 scripts/dist.sh）を sh -c で動かす. ディレクトリは SWEKA_DIST（既定 dist）.
+# deploy.yml が main（JVM）なら lib/ を確かめる（command のアプリには要らない）.
 # 使い方: pack <deploy.yml> <build> <出力先>
 pack() {
-  local deploy=$1 build=$2 out=$3 meta
-  [ -f "$deploy" ] || die "$deploy がありません（main・port などを書いた deploy.yml を用意してください）"
+  local deploy=$1 build=$2 out=$3 meta dist=${SWEKA_DIST:-dist} cmd=${SWEKA_BUILD:-scripts/dist.sh}
+  [ -f "$deploy" ] || die "$deploy がありません（main か command・port などを書いた deploy.yml を用意してください）"
   if [ "$build" = 1 ]; then
-    [ -x scripts/dist.sh ] || die "scripts/dist.sh がありません（サービスのリポジトリの直下で実行してください）"
-    scripts/dist.sh
+    if [ -z "${SWEKA_BUILD:-}" ]; then
+      [ -x scripts/dist.sh ] || die "scripts/dist.sh がありません（リポジトリの直下で実行するか、SWEKA_BUILD に配布物を作るコマンドを指定してください）"
+    fi
+    sh -c "$cmd"
   fi
-  [ -d dist/lib ] || die "dist/lib がありません（scripts/dist.sh の結果を確かめてください）"
+  [ -d "$dist" ] || die "$dist がありません（$cmd の結果を確かめるか、SWEKA_DIST を指定してください）"
+  if ! grep -qE '^command:' "$deploy"; then
+    [ -d "$dist/lib" ] || die "$dist/lib がありません（main で起動するなら jar を lib/ に置いてください）"
+  fi
   meta=$(dirname "$out")/meta
   mkdir -p "$meta/.sbirds"
   cp "$deploy" "$meta/.sbirds/deploy.yml"
-  COPYFILE_DISABLE=1 tar -czf "$out" -C dist . -C "$meta" .sbirds
+  COPYFILE_DISABLE=1 tar -czf "$out" -C "$dist" . -C "$meta" .sbirds
 }
 
 urlenc() { python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"; }

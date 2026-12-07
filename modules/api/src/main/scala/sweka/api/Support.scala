@@ -20,6 +20,7 @@ final case class ApiConfig(adminGroups: Set[String],
  * 環境（プレビュー）の設定.
  * domain は環境のホスト名の親（PREVIEW_DOMAIN）、scheme・port は環境の URL の scheme とポート（ポートは開発だけ）.
  * workDir は配布物を展開する場所、appImage・pgImage・relayImage は pod に置くイメージ.
+ * appImages は deploy.yml の image に許すイメージ（APP_IMAGES. 末尾が / なら頭が一致するもの. appImage はいつも許す）.
  * s3 は共用の S3（バケットを作る権限が要る）、s3PublicEndpoint は環境の中から見た共用の S3 の URL.
  * previewKey は環境のアプリに渡す S3 の鍵（PREVIEW_S3_ACCESS_KEY・_SECRET_KEY）. あれば、環境のバケットのポリシーでこの鍵に
  * そのバケットの読み書きだけを許して渡す（sweka 自身の鍵〈リリースのバケットにも届く〉をアプリに渡さない）. 無ければ sweka の鍵を渡す.
@@ -33,6 +34,7 @@ final case class PreviewConfig(domain: String,
                                appImage: String = "docker.io/library/eclipse-temurin:25-jre",
                                pgImage: String = "docker.io/groonga/pgroonga:4.1.0-alpine-17-slim",
                                relayImage: String = "docker.io/library/busybox:1.37",
+                               appImages: List[String] = List("docker.io/library/"),
                                maxEnvs: Int = 12,
                                idleDays: Int = 7,
                                maxDistMb: Int = 512,

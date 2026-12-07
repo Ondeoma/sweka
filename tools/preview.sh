@@ -7,7 +7,7 @@
 # オプション:
 #   --project <名前>  sweka のプロジェクト（既定: SWEKA_PROJECT か、このディレクトリの名前）
 #   --deploy <ファイル> deploy.yml（既定: DEPLOY_YML か .sbirds/deploy.yml）
-#   --no-build        scripts/dist.sh を実行しない（dist/ をそのまま使う）
+#   --no-build        配布物を作らない（SWEKA_DIST をそのまま使う）
 #   --reset           環境の DB・バケットを作り直す
 #   --no-wait         準備ができるのを待たない
 #   --smoke           準備ができたら scripts/smoke.sh <URL> を流す（X-Sweka-Token を .curlrc で付ける）

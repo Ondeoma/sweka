@@ -107,14 +107,14 @@ object Archive {
     md.digest().map(b => f"${b & 0xff}%02x").mkString
   }
 
-  /** 展開した配布物の deploy.yml を読んで確かめる（lib/ があることも）. Left は利用者に見せる理由. */
+  /** 展開した配布物の deploy.yml を読んで確かめる（main で起動するなら lib/ があることも）. Left は利用者に見せる理由. */
   def readSpec(dir: Path): Either[String, DeploySpec] = {
     val f = dir.resolve(SpecPath)
     if !Files.isRegularFile(f) then Left(ErrorCode.DeploySpecMissing.message)
     else if Files.size(f) > 64 * 1024 then Left(s"${ErrorCode.DeploySpecInvalid.message}: 64KiB までにしてください")
     else
       DeploySpec.parse(Files.readString(f)).left.map(m => s"${ErrorCode.DeploySpecInvalid.message}: $m").flatMap(s =>
-        if Files.isDirectory(dir.resolve("lib")) then Right(s)
+        if !s.jvm || Files.isDirectory(dir.resolve("lib")) then Right(s)
         else Left("配布物に lib/ がありません（scripts/dist.sh の dist/ の中身を固めてください）")
       )
   }

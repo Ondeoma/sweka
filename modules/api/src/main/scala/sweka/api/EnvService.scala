@@ -52,7 +52,7 @@ final class EnvService(projects: ProjectStore,
     e.sha,
     e.ref,
     e.message,
-    e.spec.map(_.main),
+    e.spec.map(_.launch),
     e.spec.exists(_.preview.postgres),
     e.spec.exists(_.preview.s3),
     e.createdAt,
@@ -252,6 +252,11 @@ final class EnvService(projects: ProjectStore,
     : IO[Either[String, Unit]] =
     appEnv(p, env, spec) match {
       case Left(m) => IO.pure(Left(s"${ErrorCode.DeploySpecInvalid.message}: $m"))
+      case Right(_) if spec.image.exists(i => !DeploySpec.imageAllowed(i, cfg.appImage :: cfg.appImages)) =>
+        IO.pure(Left(
+          s"${ErrorCode.DeploySpecInvalid.message}: image に ${spec.image.getOrElse("")} は使えません" +
+            s"（使えるのは ${(cfg.appImage :: cfg.appImages).mkString("・")}. sweka の APP_IMAGES で足せます）"
+        ))
       case Right(vars) =>
         val pod = EnvNames.pod(env.id)
         val envDir = envsDir.resolve(env.id.toString)
@@ -296,15 +301,8 @@ final class EnvService(projects: ProjectStore,
                 _ <- podman.run(ContainerSpec(
                   EnvNames.app(env.id),
                   pod,
-                  cfg.appImage,
-                  List(
-                    "java",
-                    "-XX:MaxRAMPercentage=60",
-                    "--sun-misc-unsafe-memory-access=allow",
-                    "-cp",
-                    "/app/lib/*",
-                    spec.main
-                  ),
+                  spec.image.getOrElse(cfg.appImage),
+                  EnvService.command(spec),
                   envFile = Some(file),
                   mounts = List(s"$app:/app:ro"),
                   memoryMb = Some(spec.memory),
@@ -538,4 +536,13 @@ final class EnvService(projects: ProjectStore,
         s"[sweka] 残っていたものを片付けました: pod ${orphanPods.size}・ボリューム ${orphanVols.size}・展開したファイル ${orphanDirs.size}・バケット ${orphanBuckets.size}"
       ))
     } yield n
+}
+
+object EnvService {
+
+  /** アプリのコンテナで動かすコマンド（main なら java で、command ならそのまま. どちらもシェルを通さない）. */
+  def command(spec: DeploySpec): List[String] =
+    if spec.jvm then
+      List("java", "-XX:MaxRAMPercentage=60", "--sun-misc-unsafe-memory-access=allow", "-cp", "/app/lib/*", spec.main)
+    else spec.command
 }

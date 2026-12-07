@@ -51,6 +51,7 @@ object Config {
       appImage = opt("APP_IMAGE").getOrElse(d.appImage),
       pgImage = opt("PG_IMAGE").getOrElse(d.pgImage),
       relayImage = opt("RELAY_IMAGE").getOrElse(d.relayImage),
+      appImages = opt("APP_IMAGES").map(_.split(",").map(_.trim).filter(_.nonEmpty).toList).getOrElse(d.appImages),
       maxEnvs = int("MAX_ENVS").getOrElse(d.maxEnvs),
       idleDays = int("IDLE_DAYS").getOrElse(d.idleDays),
       maxDistMb = int("MAX_DIST_MB").getOrElse(d.maxDistMb),

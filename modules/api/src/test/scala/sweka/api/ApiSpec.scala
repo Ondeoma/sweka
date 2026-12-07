@@ -240,6 +240,75 @@ class ApiSpec extends ApiFixtures {
     }
   }
 
+  withDb("GitHub の Webhook: /api/hooks/git で、form の payload・大文字のリポジトリ名・ping を受ける") { xa =>
+    for {
+      e <- env(xa)
+      root <- admin(e, "GitHub の人")
+      (p, token) <- setup(e, root)
+      pr <- e.projects.find(p).map(_.get)
+      _ <- e.projects.setHookSecret(pr.id, Some("gh-secret"))
+      _ <- put(e, s"/api/projects/$p/envs/pr-9", token, Tgz.dist())
+      json = Json.obj(
+        "action" -> "closed".asJson,
+        "number" -> 9.asJson,
+        "repository" -> Json.obj("full_name" -> "Ondeoma/Test".asJson)
+      ).noSpaces
+      form = "payload=" + java.net.URLEncoder.encode(json, "UTF-8")
+      hook = (event: String, b: String) =>
+        run(
+          e,
+          Request[IO](Method.POST, Uri.unsafeFromString(s"/api/hooks/git/$p"))
+            .putHeaders(
+              "X-Hub-Signature-256" -> ("sha256=" + Crypto.hmacHex("gh-secret", b.getBytes("UTF-8"))),
+              "X-GitHub-Event" -> event,
+              "Content-Type" -> "application/x-www-form-urlencoded"
+            )
+            .withBodyStream(fs2.Stream.emits(b.getBytes("UTF-8").toSeq))
+        )
+      ping <- hook(
+        "ping",
+        "payload=" + java.net.URLEncoder.encode("""{"zen":"x","repository":{"full_name":"ondeoma/test"}}""", "UTF-8")
+      )
+      broken <- hook("pull_request", "payload=%7B")
+      closed <- hook("pull_request", form)
+      _ <- (IO.sleep(100.millis) *> e.projects.envByNames(p, "pr-9")).iterateWhile(_.isDefined).timeout(5.seconds)
+    } yield {
+      assertEquals(ping._1, Status.Ok, ping._2.noSpaces)
+      assertEquals(ping._2.hcursor.get[Boolean]("pong"), Right(true))
+      assertEquals(broken._1, Status.BadRequest)
+      assertEquals(closed._1, Status.Accepted, closed._2.noSpaces)
+      assertEquals(str(closed._2, "deleting"), "pr-9")
+    }
+  }
+
+  withDb("command と image: lib/ の無い配布物も、許したイメージでそのコマンドを動かす. 許していないイメージは断る") { xa =>
+    val node = "image: docker.io/library/node:22-slim\ncommand: [node, server.js]\nport: 3000\nstatic: false\n"
+    for {
+      e <- env(xa)
+      root <- admin(e, "node の人")
+      (p, token) <- setup(e, root)
+      ok <- put(e, s"/api/projects/$p/envs/node", token, Tgz(".sbirds/deploy.yml" -> node, "server.js" -> "x"))
+      bad <- put(
+        e,
+        s"/api/projects/$p/envs/evil",
+        token,
+        Tgz(".sbirds/deploy.yml" -> node.replace("docker.io/library/node", "ghcr.io/evil/node"), "server.js" -> "x")
+      )
+      noLib <- put(e, s"/api/projects/$p/envs/nolib", token, Tgz(".sbirds/deploy.yml" -> "main: a.B\nport: 9000\n"))
+    } yield {
+      assertEquals(ok._1, Status.Ok, ok._2.noSpaces)
+      assertEquals(str(ok._2, "env", "main"), "node server.js")
+      val app = scala.jdk.CollectionConverters.CollectionHasAsScala(e.podman.containers.values).asScala
+        .find(_.command == List("node", "server.js")).getOrElse(fail("アプリのコンテナがありません"))
+      assertEquals(app.image, "docker.io/library/node:22-slim")
+      assert(app.extra.containsSlice(List("--cap-drop", "all")), app.extra.toString)
+      assertEquals(bad._1, Status.UnprocessableContent, bad._2.noSpaces)
+      assert(str(bad._2, "env", "message").contains("ghcr.io/evil/node"), bad._2.noSpaces)
+      assertEquals(noLib._1, Status.UnprocessableContent, noLib._2.noSpaces)
+      assert(str(noLib._2, "env", "message").contains("lib/"), noLib._2.noSpaces)
+    }
+  }
+
   withDb("入口: 通過の判定と、トークン・入口の Cookie を中継しないこと") { xa =>
     for {
       e <- env(xa)

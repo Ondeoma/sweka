@@ -57,6 +57,41 @@ class CoreSpec extends FunSuite {
     assert(err("main: [").contains("YAML"))
   }
 
+  test("deploy.yml: command と image で、JVM でないアプリも動かせる") {
+    val y =
+      "image: docker.io/library/node:22-slim\ncommand: [node, server.js, --port, 3000]\nport: 3000\nstatic: false\n"
+    val s = DeploySpec.parse(y).fold(fail(_), identity)
+    assertEquals(
+      (s.main, s.image, s.command),
+      ("", Some("docker.io/library/node:22-slim"), List("node", "server.js", "--port", "3000"))
+    )
+    assert(!s.jvm)
+    assertEquals(s.launch, "node server.js --port 3000")
+    assertEquals(DeploySpec.parse("main: a.B\nport: 9000\n").map(_.launch), Right("a.B"))
+    def err(y: String): String = DeploySpec.parse(y).swap.getOrElse(fail(s"通ってしまった: $y"))
+    assert(err("main: a.B\ncommand: [x]\nport: 9000").contains("どちらか一方"))
+    assert(err("command: []\nport: 9000").contains("main"))
+    assert(err("command: node server.js\nport: 9000").contains("文字列の並び"))
+    assert(err("command: [node, \"\"]\nport: 9000").contains("command の要素"))
+    assert(err("command: [node]\nport: 9000\nimage: node:22").contains("image"))
+    assert(err("command: [node]\nport: 9000\nimage: \"docker.io/library/node:22 --privileged\"").contains("image"))
+  }
+
+  test("deploy.yml: 前の版で記録した記述（image・command が無い JSON）も読める") {
+    import io.circe.syntax.*
+    val old = DeploySpec("a.B", 9000).asJson.mapObject(_.remove("image").remove("command"))
+    assertEquals(old.as[DeploySpec], Right(DeploySpec("a.B", 9000)))
+  }
+
+  test("イメージの許可: 末尾が / なら頭が一致するもの、そうでなければ同じ名前（タグ・ダイジェスト違いを含む）") {
+    val allowed = List("docker.io/library/", "ghcr.io/ondeoma/app")
+    assert(DeploySpec.imageAllowed("docker.io/library/node:22-slim", allowed))
+    assert(DeploySpec.imageAllowed("ghcr.io/ondeoma/app:1.2", allowed))
+    assert(DeploySpec.imageAllowed("ghcr.io/ondeoma/app", allowed))
+    assert(!DeploySpec.imageAllowed("ghcr.io/ondeoma/app-evil:1", allowed))
+    assert(!DeploySpec.imageAllowed("docker.io/evil/node:22", allowed))
+  }
+
   test("置き換え: ${public_url}・${random}・${env}. 知らない名前は断る") {
     val vars = Map("public_url" -> "https://pr-1--skea.pv.example.com", "random" -> "r$1\\x", "env" -> "pr-1")
     assertEquals(

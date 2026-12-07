@@ -9,7 +9,7 @@
 # オプション:
 #   --project <名前>  sweka のプロジェクト（既定: SWEKA_PROJECT か、このディレクトリの名前）
 #   --deploy <ファイル> deploy.yml（既定: DEPLOY_YML か .sbirds/deploy.yml）
-#   --no-build        scripts/dist.sh を実行しない（dist/ をそのまま使う）
+#   --no-build        配布物を作らない（SWEKA_DIST をそのまま使う）
 #   --note <文>       リリースのメモ
 #   --target <名前>   リリースを作ったあと、この配置先へデプロイを依頼する（承認が要る配置先は承認待ちで止まる）
 #   --wait            --target のデプロイが終わるまで待ち、成功でなければ 0 以外で終わる

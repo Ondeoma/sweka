@@ -195,8 +195,8 @@ final class ProjectService(projects: ProjectStore,
 
   // ---------------------------------------------------------------- Webhook の秘密
 
-  /** Webhook の URL（spiwakawaka に登録する）. */
-  def hookUrl(name: String): String = s"${publicUrl.stripSuffix("/")}/api/hooks/spiwakawaka/$name"
+  /** Webhook の URL（spiwakawaka・GitHub・Forgejo・Gitea のリポジトリに登録する）. */
+  def hookUrl(name: String): String = s"${publicUrl.stripSuffix("/")}/api/hooks/git/$name"
 
   /** 作り直して返す（このときだけ見せる. 画面のセッションからだけ）. */
   def regenerateHookSecret(name: String, s: AuthSession): Res[HookSecretDto] =

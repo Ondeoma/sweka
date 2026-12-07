@@ -158,7 +158,7 @@ final class Agent(cfg: AgentConfig, client: SwekaClient, restarter: Restarter, h
       "SWEKA_RELEASE_DIR" -> releasesDir.resolve(id).toString,
       "APP_MAIN" -> spec.main,
       "APP_PORT" -> spec.port.toString
-    )
+    ) ++ Option.when(!spec.jvm)("APP_COMMAND" -> Agent.shellQuote(spec.command)) ++ spec.image.map("APP_IMAGE" -> _)
     val url = cfg.healthUrl.getOrElse(s"http://127.0.0.1:${spec.port}${spec.health}")
     restarter.restart(env).flatMap(_ => health.await(url, cfg.healthTimeout))
   }
@@ -188,6 +188,12 @@ final class Agent(cfg: AgentConfig, client: SwekaClient, restarter: Restarter, h
           Archive.removeTree(p)
         }
     }
+}
+
+object Agent {
+
+  /** コマンドの引数の並びを、sh で読める 1 行にする（RESTART_CMD で eval "$APP_COMMAND" のように使う）. */
+  def shellQuote(args: List[String]): String = args.map(a => "'" + a.replace("'", "'\\''") + "'").mkString(" ")
 }
 
 /** sh -c で RESTART_CMD を動かす（時間を過ぎたら止める. 出力の末尾を理由に入れる）. */

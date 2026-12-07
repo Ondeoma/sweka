@@ -71,6 +71,18 @@ class AgentSpec extends munit.FunSuite {
     (new Agent(cfg, sweka, app, app, "test"), sweka, app, dir)
   }
 
+  test("APP_COMMAND: command の引数を sh で読める 1 行にする（空白・引用符・$ をそのまま渡す）") {
+    val args = List("node", "server.js", "--name", "it's a $HOME `x`")
+    val line = Agent.shellQuote(args)
+    val p =
+      new ProcessBuilder("sh", "-c", s"""eval "set -- $$APP_COMMAND"; for a in "$$@"; do printf '%s\\n' "$$a"; done""")
+    p.environment().put("APP_COMMAND", line)
+    val proc = p.start()
+    val out = new String(proc.getInputStream.readAllBytes(), "UTF-8")
+    proc.waitFor()
+    assertEquals(out.linesIterator.toList, args)
+  }
+
   test("置く: 取り出して確かめ、展開し、current を差し替えて動かし直す. 成功を報告する") {
     val (agent, sweka, app, dir) = setup()
     assert(!agent.tick(), "指示が無ければ何もしない")

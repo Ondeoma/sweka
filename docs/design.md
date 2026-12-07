@@ -15,7 +15,7 @@ push した版を、本番と同じ配布物（`scripts/dist.sh` の `dist/`）�
 | 環境 | プロジェクトの中の名前（`pr-12`・`main` など）ごとに 1 つ。配布物を受け取るたびに入れ替える |
 | 中身 | podman の pod 1 つ: アプリ（JRE のイメージに配布物を読み込み専用で載せる）＋ 使い捨ての PostgreSQL。S3 は共用の ScalaS3 に環境ごとのバケット |
 | 入口 | `https://<環境>--<プロジェクト>.<PREVIEW_DOMAIN>/` を sweka が受けて、環境へ中継する。sruru でログインした人か、トークンを持つものだけ通す |
-| 後始末 | プルリクエストを閉じたら（spiwakawaka の Webhook）消す。決めた日数、配布物も利用も無ければ消す |
+| 後始末 | プルリクエストを閉じたら（spiwakawaka・GitHub・Forgejo・Gitea の Webhook）消す。決めた日数、配布物も利用も無ければ消す |
 | デプロイの窓口 | リリース（配布物と deploy.yml の組）を配置先（ステージング・本番）へ置く。配置先の機械の agent が取りに来て 1 台ずつ入れ替える。承認・2 人の目・切り戻し（13 章） |
 | 対象外 | 止めておいて起こす、複数のサービスをまとめた環境、画面の見た目の差分 |
 
@@ -42,6 +42,9 @@ preview:
 - 値の中で使える置き換え: `${public_url}`（環境の URL）・`${random}`（環境を作るときの乱数。入れ替えても変えない）・`${env}`（環境の名前）。
 - `PUBLIC_URL`・`HTTP_PORT`・`DEPLOY_ENV=preview`（と `STATIC_DIR`）は sweka が必ず渡す。`DEPLOY_ENV=preview` があると、sbirds-lib を使うサービスは公開 URL が手元でなくても `DEV_LOGIN=true` を使える（入口で sweka のログインを通った人しか届かないため）。
 - 記述は配布物と一緒に受け取る（配布物の `.sbirds/deploy.yml`）。ブランチごとに違ってよい。
+- JVM でないアプリは `main` の代わりに `command`（引数の並び）と `image` を書く。`command` なら `lib/` は要らない。
+  `image` は、sweka の `APP_IMAGE` と `APP_IMAGES`（既定 `docker.io/library/`。末尾が `/` なら頭が一致するもの）に合うものだけを使う
+  （どこのイメージでも引けると、知らないレジストリから中身を取り込むため）。名前はレジストリから書く（短い名前は podman の設定次第で引き先が変わる）。
 
 ## 3. 流れ
 
@@ -65,7 +68,7 @@ CI   scripts/smoke.sh <URL>（入口のトークンは .curlrc で付ける）�
 |---|---|
 | pod | `sweka-<環境の ID>`。pod の中の中継のポート（65080）を `127.0.0.1:<空きポート（20000〜29999）>` に出す（入口だけがつなぐ） |
 | 中継 | イメージ `RELAY_IMAGE`（既定 `docker.io/library/busybox:1.37`）。`tcpsvd` で 65080 を受けて、アプリのポート（`127.0.0.1:<port>`）へつなぐ |
-| アプリ | イメージ `APP_IMAGE`（既定 `docker.io/library/eclipse-temurin:25-jre`）。配布物を `/app` に読み込み専用で載せ、`java -XX:MaxRAMPercentage=60 --sun-misc-unsafe-memory-access=allow -cp '/app/lib/*' <main>`。メモリの上限は `memory` |
+| アプリ | イメージ `APP_IMAGE`（既定 `docker.io/library/eclipse-temurin:25-jre`）。配布物を `/app` に読み込み専用で載せ、`java -XX:MaxRAMPercentage=60 --sun-misc-unsafe-memory-access=allow -cp '/app/lib/*' <main>`。`command` なら、`image`（無ければ `APP_IMAGE`）でそのコマンドを動かす。メモリの上限は `memory` |
 | PostgreSQL | イメージ `PG_IMAGE`（既定 `docker.io/groonga/pgroonga:4.1.0-alpine-17-slim`。PGroonga を使うサービスがあるため）。pod の中の `localhost:5432`。データはボリューム `sweka-<ID>-pg`。上限 256MB |
 | S3 | 共用の ScalaS3（`S3_ENDPOINT`）にバケット `pv-<環境の ID（- を除いた 32 文字）>` を作る。アプリには pod の中から見えるアドレス（`S3_PUBLIC_ENDPOINT`）と、環境用の鍵（`PREVIEW_S3_ACCESS_KEY`. バケットのポリシーでそのバケットだけを許す. 無ければ sweka の鍵）を渡す |
 
@@ -106,7 +109,7 @@ CI   scripts/smoke.sh <URL>（入口のトークンは .curlrc で付ける）�
 | `GET /api/projects/<p>/envs/<環境>/logs?lines=` | アプリのログの末尾（人だけ） |
 | `POST /api/projects/<p>/envs/<環境>/sql` | 環境の DB に読み取り専用で SQL を流す（人だけ） |
 | `DELETE /api/projects/<p>/envs/<環境>` | 消す |
-| `POST /api/hooks/spiwakawaka/<p>` | spiwakawaka の Webhook（`X-Hub-Signature-256`）。プルリクエストを閉じたら `pr-<番号>` を消す |
+| `POST /api/hooks/git/<p>` | Git のサービスの Webhook（`X-Hub-Signature-256`。本文は JSON か GitHub の form）。プルリクエストを閉じたら `pr-<番号>` を消す（前の `/api/hooks/spiwakawaka/<p>` も受ける） |
 | `POST /mcp` | MCP（下） |
 
 ## 8. MCP（AI エージェント用）
