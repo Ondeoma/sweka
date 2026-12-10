@@ -6,6 +6,7 @@
 #
 #   SWEKA_URL=https://sweka.example.com SWEKA_TOKEN=sweka_dt_... sweka/tools/release.sh [オプション]
 #
+# トークンの範囲: release（--preview なら preview も. --target なら deploy か deploy:<配置先> も）. main の CI だけに置く.
 # オプション:
 #   --project <名前>  sweka のプロジェクト（既定: SWEKA_PROJECT か、このディレクトリの名前）
 #   --deploy <ファイル> deploy.yml（既定: DEPLOY_YML か .sbirds/deploy.yml）
@@ -36,7 +37,7 @@ while [ $# -gt 0 ]; do
     --preview) preview=$2; shift ;;
     --smoke) smoke=1 ;;
     --keep-preview) keep=1 ;;
-    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "知らないオプションです: $1" ;;
   esac
   shift
@@ -44,8 +45,7 @@ done
 check_args "$project"
 [ $wait = 0 ] || [ -n "$target" ] || die "--wait は --target と一緒に使ってください"
 [ -n "$preview" ] || [ $smoke = 0 ] || die "--smoke は --preview と一緒に使ってください"
-[ -z "$preview" ] || [[ $preview =~ ^[a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?$ && $preview != *--* ]] \
-  || die "環境の名前に使えません: '$preview'（英小文字・数字・-、30 文字まで. -- と末尾の - は不可）"
+[ -z "$preview" ] || check_env "$preview"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -56,10 +56,11 @@ if [ -n "$preview" ]; then
   # プレビューで確かめてから、その環境の配布物（いま動いているもの）をリリースにする
   echo "release: $(du -h "$work/dist.tar.gz" | cut -f1) を $project/$preview に配って確かめます"
   put_env "$project" "$preview" "$work/dist.tar.gz" true true "$work"
-  [ $smoke = 0 ] || run_smoke "$env_url" "$work"
+  [ $smoke = 0 ] || run_smoke "$project" "$preview" "$env_url" "$work"
   code=$(api -o "$rel" -w '%{http_code}' -X POST \
     "$SWEKA_URL/api/projects/$project/envs/$preview/release${note:+?note=$(urlenc "$note")}") || die "sweka に届きませんでした"
-  if [ $keep = 0 ]; then
+  # 消すのはリリースにできたときだけ（失敗したら、調べられるよう環境を残す）
+  if [ $keep = 0 ] && { [ "$code" = 200 ] || [ "$code" = 201 ]; }; then
     api -o /dev/null -X DELETE "$SWEKA_URL/api/projects/$project/envs/$preview" || echo "release: $project/$preview を消せませんでした（あとで消してください）" >&2
   fi
 else

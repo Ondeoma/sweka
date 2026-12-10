@@ -185,7 +185,7 @@ class ApiSpec extends ApiFixtures {
       notTar <- put(e, s"/api/projects/$p/envs/c", token, "not a tarball".getBytes("UTF-8"))
       escape <- put(e, s"/api/projects/$p/envs/d", token, Tgz("../evil" -> "x"))
       stopped <- put(e, s"/api/projects/$p/envs/e", token, Tgz.dist())
-      count <- e.projects.countEnvs
+      count <- e.projects.envs(None).map(_.size)
     } yield {
       assertEquals(noSpec._1, Status.UnprocessableContent)
       assert(str(noSpec._2, "env", "message").contains("deploy.yml"))
@@ -214,14 +214,19 @@ class ApiSpec extends ApiFixtures {
         "repository" -> Json.obj("full_name" -> "ondeoma/test".asJson)
       ).noSpaces
       sig = "sha256=" + Crypto.hmacHex("hook-secret", body.getBytes("UTF-8"))
-      hook = (s: String, event: String, b: String) =>
+      hookTo = (project: String, s: String, event: String, b: String, delivery: String) =>
         run(
           e,
-          Request[IO](Method.POST, Uri.unsafeFromString(s"/api/hooks/spiwakawaka/$p"))
-            .putHeaders("X-Hub-Signature-256" -> s, "X-Forgejo-Event" -> event)
+          Request[IO](Method.POST, Uri.unsafeFromString(s"/api/hooks/git/$project"))
+            .putHeaders("X-Hub-Signature-256" -> s, "X-Forgejo-Event" -> event, "X-Forgejo-Delivery" -> delivery)
             .withBodyStream(fs2.Stream.emits(b.getBytes("UTF-8").toSeq))
         )
+      hook = (s: String, event: String, b: String) => hookTo(p, s, event, b, UUID.randomUUID().toString)
       wrong <- hook("sha256=" + "0" * 64, "pull_request", body)
+      // プロジェクトが無い・秘密が無いも、署名の誤りと同じ応答（プロジェクトの有無を見せない）
+      unknown <- hookTo("no-such-project", sig, "pull_request", body, "d0")
+      (noSecret, _) <- setup(e, root)
+      secretless <- hookTo(noSecret, sig, "pull_request", body, "d0")
       opened <- hook(
         "sha256=" + Crypto.hmacHex("hook-secret", body.replace("closed", "opened").getBytes("UTF-8")),
         "pull_request",
@@ -229,10 +234,15 @@ class ApiSpec extends ApiFixtures {
       )
       otherRepo = body.replace("ondeoma/test", "ondeoma/other")
       repo <- hook("sha256=" + Crypto.hmacHex("hook-secret", otherRepo.getBytes("UTF-8")), "pull_request", otherRepo)
-      closed <- hook(sig, "pull_request", body)
+      closed <- hookTo(p, sig, "pull_request", body, "d1")
       _ <- (IO.sleep(100.millis) *> e.projects.envByNames(p, "pr-7")).iterateWhile(_.isDefined).timeout(5.seconds)
+      replay <- hookTo(p, sig, "pull_request", body, "d1")
     } yield {
       assertEquals(wrong._1, Status.Unauthorized)
+      assertEquals(unknown, wrong)
+      assertEquals(secretless, wrong)
+      assertEquals(replay._1, Status.Ok)
+      assert(replay._2.hcursor.get[String]("ignored").isRight, replay._2.noSpaces)
       assertEquals(opened._1, Status.Ok)
       assertEquals(repo._1, Status.BadRequest)
       assertEquals(closed._1, Status.Accepted)
@@ -368,7 +378,7 @@ class ApiSpec extends ApiFixtures {
       gw = (r: Request[IO]) => e.gateway.app(e.app, null).run(r)
       onMain = (to: String) =>
         gw(Request[IO](Method.GET, Uri.unsafeFromString(s"/auth/gateway?to=${enc(to)}"))
-          .putHeaders("Host" -> "sweka.example.com", "Cookie" -> s"${cfg.cookieName}=$cookie"))
+          .putHeaders("Host" -> "sweka.example.com", "Cookie" -> s"${cfg.sessionCookieName}=$cookie"))
       badPort <- onMain(s"https://$host:8443/")
       badHost <- onMain("https://evil.example.com/")
       start <- onMain(s"https://$host/page?a=1")
@@ -388,7 +398,8 @@ class ApiSpec extends ApiFixtures {
         "Origin" -> s"https://other--$p.pv.example.com"
       ))
       // 入口の Cookie の値は、sweka 本体のセッションとしては使えない
-      asMain <- e.app.run(Request[IO](Method.GET, uri"/api/me").putHeaders("Cookie" -> s"${cfg.cookieName}=$gwToken"))
+      asMain <-
+        e.app.run(Request[IO](Method.GET, uri"/api/me").putHeaders("Cookie" -> s"${cfg.sessionCookieName}=$gwToken"))
     } yield {
       assertEquals(badPort.status, Status.BadRequest)
       assertEquals(badHost.status, Status.BadRequest)
@@ -432,6 +443,22 @@ class ApiSpec extends ApiFixtures {
     assertEquals(Pass.decide(None, env), Pass.Login)
     assertEquals(Pass.decide(Some(person), env), Pass.Allowed)
     assertEquals(Pass.decide(Some(Caller.Token(DeployToken(UUID.randomUUID(), pid, "ci"))), env), Pass.Allowed)
+    // 範囲の外（リリースだけ・名前の頭が違う・ほかの環境の入口のトークン）は通さない
+    assertEquals(
+      Pass.decide(Some(Caller.Token(DeployToken(UUID.randomUUID(), pid, "ci", Set(DeployScope.Release)))), env),
+      Pass.Forbidden
+    )
+    assertEquals(
+      Pass.decide(Some(Caller.Token(DeployToken(UUID.randomUUID(), pid, "ci", envPrefix = Some("zz-")))), env),
+      Pass.Forbidden
+    )
+    assertEquals(
+      Pass.decide(
+        Some(Caller.Token(DeployToken(UUID.randomUUID(), pid, "ci", Set(DeployScope.Gateway), envName = Some("x")))),
+        env
+      ),
+      Pass.Forbidden
+    )
     assertEquals(
       Pass.decide(Some(Caller.Token(DeployToken(UUID.randomUUID(), UUID.randomUUID(), "ci"))), env),
       Pass.Forbidden

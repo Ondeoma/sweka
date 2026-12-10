@@ -12,8 +12,15 @@ check_args() {
     || die "プロジェクトの名前に使えません: '$1'（英小文字・数字・-、30 文字まで. 先頭は英小文字. -- と末尾の - は不可）"
 }
 
+# 環境の名前を確かめる（sweka の Rules.envName と同じ決まり. URL のパスに入れるため）
+check_env() {
+  [[ $1 =~ ^[a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?$ && $1 != *--* ]] \
+    || die "環境の名前に使えません: '$1'（英小文字・数字・-、30 文字まで. -- と末尾の - は不可）"
+}
+
 # 配布物のディレクトリの中身と deploy.yml を tar.gz に固める（macOS の拡張属性のファイルは入れない）.
-# build=1 なら先に SWEKA_BUILD（既定 scripts/dist.sh）を sh -c で動かす. ディレクトリは SWEKA_DIST（既定 dist）.
+# build=1 なら先に SWEKA_BUILD（既定 scripts/dist.sh）を sh -c で動かす（リポジトリのコードなので、SWEKA_TOKEN は見せない）.
+# ディレクトリは SWEKA_DIST（既定 dist）.
 # deploy.yml が main（JVM）なら lib/ を確かめる（command のアプリには要らない）.
 # 使い方: pack <deploy.yml> <build> <出力先>
 pack() {
@@ -23,7 +30,7 @@ pack() {
     if [ -z "${SWEKA_BUILD:-}" ]; then
       [ -x scripts/dist.sh ] || die "scripts/dist.sh がありません（リポジトリの直下で実行するか、SWEKA_BUILD に配布物を作るコマンドを指定してください）"
     fi
-    sh -c "$cmd"
+    env -u SWEKA_TOKEN sh -c "$cmd"
   fi
   [ -d "$dist" ] || die "$dist がありません（$cmd の結果を確かめるか、SWEKA_DIST を指定してください）"
   if ! grep -qE '^command:' "$deploy"; then
@@ -74,13 +81,19 @@ put_env() {
   esac
 }
 
-# scripts/smoke.sh <URL> を流す. 入口を通るため、smoke.sh の curl すべてに X-Sweka-Token を付ける
-# （.curlrc は自分だけが読める作業ディレクトリに置く）. 使い方: run_smoke <URL> <作業ディレクトリ>
+# scripts/smoke.sh <URL> を流す. 入口を通るため、smoke.sh の curl すべてに X-Sweka-Token を付ける.
+# 渡すのは、その環境の入口だけを通れる短命のトークン（sweka に発行させる. デプロイトークンそのものはリポジトリのコードに見せない）.
+# .curlrc は自分だけが読める作業ディレクトリに置く. 使い方: run_smoke <プロジェクト> <環境> <URL> <作業ディレクトリ>
 run_smoke() {
-  local url=$1 work=$2
+  local project=$1 env=$2 url=$3 work=$4 code gw
   [ -x scripts/smoke.sh ] || die "scripts/smoke.sh がありません"
   mkdir -m 700 "$work/curl"
-  (umask 077 && printf 'header = "X-Sweka-Token: %s"\n' "$SWEKA_TOKEN" > "$work/curl/.curlrc")
+  code=$(api -o "$work/curl/gw.json" -w '%{http_code}' -X POST \
+    "$SWEKA_URL/api/projects/$project/envs/$env/gateway-token") || die "sweka に届きませんでした"
+  [ "$code" = 201 ] || die "入口のトークンを発行できませんでした: HTTP $code: $(field "$work/curl/gw.json" "d.get('error')")"
+  gw=$(field "$work/curl/gw.json" "d['token']")
+  rm -f "$work/curl/gw.json"
+  (umask 077 && printf 'header = "X-Sweka-Token: %s"\n' "$gw" > "$work/curl/.curlrc")
   echo "$PROG: scripts/smoke.sh $url"
-  CURL_HOME="$work/curl" scripts/smoke.sh "$url"
+  CURL_HOME="$work/curl" env -u SWEKA_TOKEN scripts/smoke.sh "$url"
 }

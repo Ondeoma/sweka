@@ -80,14 +80,24 @@ final case class UpdateProjectReq(repo: String) derives Encoder.AsObject, Decode
 
 final case class SetAdminsReq(userIds: List[UUID]) derives Encoder.AsObject, Decoder
 
+/** デプロイトークン. scopes は範囲（preview・release・deploy・deploy:<配置先>）、envPrefix は扱える環境の名前の頭. */
 final case class DeployTokenDto(id: UUID,
                                 name: String,
                                 prefix: String,
                                 createdAt: Timestamp,
                                 createdBy: Option[UserBrief],
-                                lastUsedAt: Option[Timestamp]) derives Encoder.AsObject, Decoder
+                                lastUsedAt: Option[Timestamp],
+                                scopes: List[String] = Nil,
+                                envPrefix: Option[String] = None) derives Encoder.AsObject, Decoder
 
-final case class CreateDeployTokenReq(name: String) derives Encoder.AsObject, Decoder
+/** 発行の依頼. scopes を省くと preview だけ（プルリクエストの CI に渡してよい範囲）. */
+final case class CreateDeployTokenReq(name: String,
+                                      scopes: Option[List[String]] = None,
+                                      envPrefix: Option[String] = None)
+  derives Encoder.AsObject, Decoder
+
+/** 入口だけを通れる短命のトークン（1 つの環境だけ. smoke などに渡す）. */
+final case class GatewayTokenDto(token: String, expiresAt: Timestamp) derives Encoder.AsObject, Decoder
 
 final case class CreatedDeployTokenDto(token: String, info: DeployTokenDto) derives Encoder.AsObject, Decoder
 
@@ -291,6 +301,7 @@ object Rules {
   private val ProjectName = "^[a-z][a-z0-9-]{0,29}$".r
   private val EnvName = "^[a-z0-9][a-z0-9-]{0,29}$".r
   private val Repo = "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$".r
+  private val EnvPrefix = "^[a-z0-9][a-z0-9-]{0,28}$".r
 
   val MaxName = 30
 
@@ -308,12 +319,8 @@ object Rules {
   /** spiwakawaka のリポジトリ（<名前空間>/<名前>）. 空はリポジトリを確かめない. */
   def repo(s: String): Boolean = s.isEmpty || (s.length <= 200 && Repo.matches(s))
 
-  /** ブランチの名前から環境の名前を作る（英小文字にし、ほかの文字の並びを - にして、30 文字まで. tools/preview.sh と同じ）. */
-  def envFromBranch(branch: String): Option[String] = {
-    val s = branch.toLowerCase.replaceAll("[^a-z0-9]+", "-").replaceAll("^-+|-+$", "").take(MaxName)
-      .replaceAll("-+$", "")
-    Option(s).filter(envName)
-  }
+  /** デプロイトークンで絞る環境の名前の頭（例: pr-）: 英小文字・数字・ハイフン（先頭は英小文字か数字. -- は不可）、29 文字まで. */
+  def envPrefix(s: String): Boolean = EnvPrefix.matches(s) && !s.contains("--")
 
   /** プルリクエストの環境の名前. */
   def prEnv(number: Int): String = s"pr-$number"

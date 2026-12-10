@@ -15,6 +15,11 @@ import sweka.shared.*
 import java.time.Instant
 import java.util.UUID
 
+/** 環境を作るときに当たった上限. */
+enum EnvLimitHit {
+  case Total, Project
+}
+
 /** プロジェクト・管理者・デプロイトークン・環境. */
 final class ProjectStore(xa: Transactor[IO]) extends TxStore(xa) {
 
@@ -65,46 +70,78 @@ final class ProjectStore(xa: Transactor[IO]) extends TxStore(xa) {
       .unique
   )
 
+  /** その人が管理者のプロジェクト. */
+  def adminOf(userId: UUID): IO[Set[UUID]] =
+    tx(sql"select project_id from project_admin where user_id = $userId".query[UUID].to[Set])
+
   def admins(projectId: UUID): IO[List[UserBrief]] = tx(
     sql"""select u.id, u.name, u.avatar_url from project_admin a join app_user u on u.id = a.user_id
           where a.project_id = $projectId order by u.name""".query[UserBrief].to[List]
   )
 
-  /** 管理者を置き換える. 知らないユーザーが含まれていれば false（変えない）. */
+  /** 管理者を置き換える. 知らないユーザー（無効にした人を含む）が含まれていれば false（変えない）. */
   def setAdmins(projectId: UUID, userIds: List[UUID]): IO[Boolean] = tx {
     val ids = userIds.distinct
-    ids.traverse(u => sql"select exists (select 1 from app_user where id = $u and not disabled)".query[Boolean].unique)
-      .flatMap { found =>
-        if !found.forall(identity) then false.pure[ConnectionIO]
+    sql"select count(*)::int from app_user where id = any(${ids.toArray}) and not disabled".query[Int].unique.flatMap {
+      found =>
+        if found != ids.size then false.pure[ConnectionIO]
         else
           sql"delete from project_admin where project_id = $projectId".update.run *>
-            ids.traverse_(u =>
-              sql"insert into project_admin (project_id, user_id) values ($projectId, $u)".update.run
-            ).as(true)
-      }
+            sql"""insert into project_admin (project_id, user_id) select $projectId, u from unnest(${ids.toArray}) as u"""
+              .update.run.as(true)
+    }
   }
 
   // ---------------------------------------------------------------- デプロイトークン
 
-  def createToken(projectId: UUID, name: String, prefix: String, hash: Array[Byte], by: UUID): IO[DeployTokenDto] =
+  /**
+   * 発行する. scopes は範囲（preview・release・deploy・deploy:<配置先>・gateway）、envPrefix は扱える環境の名前の頭.
+   * envName・expires は入口の短命のトークン（1 つの環境だけ・期限付き. 一覧には出さない）.
+   */
+  def createToken(projectId: UUID,
+                  name: String,
+                  prefix: String,
+                  hash: Array[Byte],
+                  by: Option[UUID],
+                  scopes: List[String],
+                  envPrefix: Option[String] = None,
+                  envName: Option[String] = None,
+                  expires: Option[Instant] = None): IO[DeployTokenDto] =
     tx(
-      sql"""insert into deploy_token (id, project_id, name, prefix, token_hash, created_by)
-          values (${UUID.randomUUID()}, $projectId, $name, $prefix, $hash, $by) returning id""".query[UUID].unique
-        .flatMap(id => tokensC(projectId).map(_.find(_.id == id).get))
+      sql"""insert into deploy_token (id, project_id, name, prefix, token_hash, created_by, scopes, env_prefix, env_name,
+              expires_at)
+          values (${UUID.randomUUID()}, $projectId, $name, $prefix, $hash, $by, ${scopes.toArray}, $envPrefix, $envName, $expires)
+          returning id""".query[UUID].unique.flatMap(id => tokensC(fr"t.id = $id").map(_.head))
     )
 
-  private def tokensC(projectId: UUID): ConnectionIO[List[DeployTokenDto]] =
-    sql"""select t.id, t.name, t.prefix, t.created_at, u.id, u.name, u.avatar_url, t.last_used_at
-          from deploy_token t left join app_user u on u.id = t.created_by
-          where t.project_id = $projectId and t.revoked_at is null order by t.created_at desc"""
-      .query[(UUID, String, String, Instant, Option[UUID], Option[String], Option[String], Option[Instant])]
-      .map((id, n, p, c, ui, un, ua, l) => DeployTokenDto(id, n, p, c, (ui, un).mapN(UserBrief(_, _, ua)), l)).to[List]
+  private def tokensC(where: Fragment): ConnectionIO[List[DeployTokenDto]] =
+    (fr"""select t.id, t.name, t.prefix, t.created_at, u.id, u.name, u.avatar_url, t.last_used_at, t.scopes, t.env_prefix
+          from deploy_token t left join app_user u on u.id = t.created_by where""" ++ where ++
+      fr"order by t.created_at desc")
+      .query[(
+        UUID,
+        String,
+        String,
+        Instant,
+        Option[UUID],
+        Option[String],
+        Option[String],
+        Option[Instant],
+        List[String],
+        Option[String]
+      )]
+      .map((id, n, p, c, ui, un, ua, l, sc, ep) =>
+        DeployTokenDto(id, n, p, c, (ui, un).mapN(UserBrief(_, _, ua)), l, sc, ep)
+      ).to[List]
 
-  def tokens(projectId: UUID): IO[List[DeployTokenDto]] = tx(tokensC(projectId))
+  /** 発行済みのトークン（入口の短命のトークンは除く）. */
+  def tokens(projectId: UUID): IO[List[DeployTokenDto]] =
+    tx(tokensC(fr"t.project_id = $projectId and t.revoked_at is null and t.env_name is null"))
 
   def countTokens(projectId: UUID): IO[Int] =
     tx(
-      sql"select count(*)::int from deploy_token where project_id = $projectId and revoked_at is null".query[Int].unique
+      sql"""select count(*)::int from deploy_token where project_id = $projectId and revoked_at is null
+            and env_name is null""".query[Int].unique
     )
 
   def revokeToken(projectId: UUID, id: UUID): IO[Boolean] = tx(
@@ -112,10 +149,17 @@ final class ProjectStore(xa: Transactor[IO]) extends TxStore(xa) {
       .update.run.map(_ > 0)
   )
 
-  /** 有効なトークン. 最終使用日時は1分単位で記録する. */
+  /** 期限の切れたトークン（入口の短命のトークン）を消す. */
+  def purgeExpiredTokens(now: Instant): IO[Int] =
+    tx(sql"delete from deploy_token where expires_at < $now".update.run)
+
+  /** 有効なトークン（失効・期限切れでないもの）. 最終使用日時は1分単位で記録する. 読めない範囲は無視する. */
   def findToken(hash: Array[Byte], now: Instant): IO[Option[DeployToken]] = tx(
-    sql"select id, project_id, name from deploy_token where token_hash = $hash and revoked_at is null"
-      .query[DeployToken].option.flatTap(_.traverse_(t =>
+    sql"""select id, project_id, name, scopes, env_prefix, env_name, created_by from deploy_token
+          where token_hash = $hash and revoked_at is null and (expires_at is null or expires_at > $now)"""
+      .query[(UUID, UUID, String, List[String], Option[String], Option[String], Option[UUID])]
+      .map((id, p, n, sc, ep, en, by) => DeployToken(id, p, n, sc.flatMap(DeployScope.parse).toSet, ep, en, by))
+      .option.flatTap(_.traverse_(t =>
         sql"""update deploy_token set last_used_at = $now
               where id = ${t.id} and (last_used_at is null or last_used_at < $now - interval '1 minute')""".update.run
       ))
@@ -180,16 +224,31 @@ final class ProjectStore(xa: Transactor[IO]) extends TxStore(xa) {
   def envs(projectId: Option[UUID]): IO[List[Env]] =
     tx(envQuery(projectId.fold(fr"")(p => fr"where e.project_id = $p") ++ fr"order by p.name, e.name").to[List])
 
-  def countEnvs: IO[Int] = tx(sql"select count(*)::int from env".query[Int].unique)
-
   /** 使っている host_port. */
   def usedPorts: IO[Set[Int]] = tx(sql"select host_port from env".query[Int].to[Set])
 
-  /** 環境を作る（状態は deploying）. 同じ名前があれば None. */
-  def createEnv(projectId: UUID, name: String, hostPort: Int, secret: String, by: String): IO[Option[UUID]] = tx(
-    sql"""insert into env (id, project_id, name, status, host_port, secret, created_by)
-          values (${UUID.randomUUID()}, $projectId, $name, ${EnvStatus.Deploying}, $hostPort, $secret, $by)
-          on conflict (project_id, name) do nothing returning id""".query[UUID].option
+  /**
+   * 環境を作る（状態は deploying）. 全体で maxTotal 個・プロジェクトで maxPerProject 個を超えるなら Left（どちらの上限か）.
+   * 数えてから作るまでのあいだに、ほかの要求が割り込まないよう、トランザクションのロックで順に行う.
+   * 同じ名前があれば Right(None). host_port が重なったら（同時に選んだとき）例外.
+   */
+  def createEnv(projectId: UUID,
+                name: String,
+                hostPort: Int,
+                secret: String,
+                by: String,
+                maxTotal: Int,
+                maxPerProject: Int): IO[Either[EnvLimitHit, Option[UUID]]] = tx(
+    sql"select 1 from pg_advisory_xact_lock(hashtext('sweka.env.create'))".query[Int].unique *>
+      sql"select count(*)::int, count(*) filter (where project_id = $projectId)::int from env".query[(Int, Int)].unique
+        .flatMap {
+          case (all, _) if all >= maxTotal => EnvLimitHit.Total.asLeft[Option[UUID]].pure[ConnectionIO]
+          case (_, mine) if mine >= maxPerProject => EnvLimitHit.Project.asLeft[Option[UUID]].pure[ConnectionIO]
+          case _ =>
+            sql"""insert into env (id, project_id, name, status, host_port, secret, created_by)
+                values (${UUID.randomUUID()}, $projectId, $name, ${EnvStatus.Deploying}, $hostPort, $secret, $by)
+                on conflict (project_id, name) do nothing returning id""".query[UUID].option.map(_.asRight)
+        }
   )
 
   def markDeploying(id: UUID, sha: Option[String], ref: Option[String]): IO[Unit] = tx(

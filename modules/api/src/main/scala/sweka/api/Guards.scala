@@ -51,7 +51,7 @@ object Guards {
       (req, _) => AppError(if isDistUpload(req) then ErrorCode.DistTooLarge else ErrorCode.BodyTooLarge)
     )(app)
     noStore(SecurityHeaders.routesWith(_ => policy)(
-      Csrf.routes(csrf, Csrf.cookieAuth(cfg.cookieName), ErrorCode.CrossSiteRequest)(limited)
+      Csrf.routes(csrf, Csrf.cookieAuth(cfg.sessionCookieName), ErrorCode.CrossSiteRequest)(limited)
     ))
   }
 

@@ -14,18 +14,32 @@ final case class ApiConfig(adminGroups: Set[String],
                            devLogin: Boolean = false,
                            timezone: String = "Asia/Tokyo",
                            version: String = "0.1.0",
-                           rateLimit: RateLimitConfig = RateLimitConfig())
+                           rateLimit: RateLimitConfig = RateLimitConfig()) {
+
+  /**
+   * 画面のセッション・ログインの途中の状態の Cookie の名前. https では __Host- を付け、このホストだけに効かせる
+   * （同じ登録ドメインのほかのホスト〈環境のページなど〉から、親ドメインの Cookie で上書き・固定されないように）.
+   */
+  def sessionCookieName: String = hostOnly(cookieName)
+
+  def loginStateCookieName: String = hostOnly("sweka_login_state")
+
+  private def hostOnly(n: String): String = if cookieSecure then s"__Host-$n" else n
+}
 
 /**
  * 環境（プレビュー）の設定.
  * domain は環境のホスト名の親（PREVIEW_DOMAIN）、scheme・port は環境の URL の scheme とポート（ポートは開発だけ）.
  * workDir は配布物を展開する場所、appImage・pgImage・relayImage は pod に置くイメージ.
  * appImages は deploy.yml の image に許すイメージ（APP_IMAGES. 末尾が / なら頭が一致するもの. appImage はいつも許す）.
+ * maxEnvs・maxEnvsPerProject は同時に置ける環境の数（全体・プロジェクトごと）.
  * s3 は共用の S3（バケットを作る権限が要る）、s3PublicEndpoint は環境の中から見た共用の S3 の URL.
- * previewKey は環境のアプリに渡す S3 の鍵（PREVIEW_S3_ACCESS_KEY・_SECRET_KEY）. あれば、環境のバケットのポリシーでこの鍵に
- * そのバケットの読み書きだけを許して渡す（sweka 自身の鍵〈リリースのバケットにも届く〉をアプリに渡さない）. 無ければ sweka の鍵を渡す.
+ * previewKey は環境のアプリに渡す S3 の鍵（PREVIEW_S3_ACCESS_KEY・_SECRET_KEY）. 環境のバケットのポリシーでこの鍵に
+ * そのバケットの読み書きだけを許して渡す. 無ければ preview.s3 の配布を断る（shareS3Key〈PREVIEW_S3_SHARE_KEY. 開発用〉なら sweka の鍵を渡す）.
  * remote は podman がほかの機械か（PODMAN_REMOTE. 配布物をボリュームで渡す）、upstreamHost は pod のポートを出すアドレスで、
  * 入口・health がつなぐ先（PODMAN_ADDR. 既定 127.0.0.1）.
+ * egress は環境の外向きの通信の設定（PreviewEgress）.
+ * cpus・appUser は環境のアプリのコンテナの CPU の上限（0 なら付けない）と、動かす利用者（None なら イメージの既定）.
  */
 final case class PreviewConfig(domain: String,
                                scheme: String = "https",
@@ -36,16 +50,25 @@ final case class PreviewConfig(domain: String,
                                relayImage: String = "docker.io/library/busybox:1.37",
                                appImages: List[String] = List("docker.io/library/"),
                                maxEnvs: Int = 12,
+                               maxEnvsPerProject: Int = 6,
                                idleDays: Int = 7,
                                maxDistMb: Int = 512,
-                               healthTimeout: FiniteDuration = 3.minutes,
+                               healthTimeout: FiniteDuration = PreviewConfig.HealthTimeout,
                                s3: Option[S3Settings] = None,
                                s3PublicEndpoint: Option[String] = None,
                                previewKey: Option[(String, String)] = None,
+                               shareS3Key: Boolean = false,
                                gatewayCookie: String = "sweka_gw",
-                               gatewayTtl: FiniteDuration = 12.hours,
+                               gatewayTtl: FiniteDuration = PreviewConfig.GatewayTtl,
                                remote: Boolean = false,
-                               upstreamHost: String = "127.0.0.1") {
+                               upstreamHost: String = "127.0.0.1",
+                               egress: PreviewEgress = PreviewEgress(),
+                               cpus: Double = 1.0,
+                               appUser: Option[String] = Some("65534:65534")) {
+
+  /** 環境のアプリに渡す S3 の鍵（環境用の鍵. 無ければ、開発用に許したときだけ sweka の鍵）. */
+  def appS3Key: Option[(String, String)] =
+    previewKey.orElse(s3.filter(_ => shareS3Key).map(c => (c.accessKey, c.secretKey)))
 
   /** 環境の URL（末尾の / なし）. */
   def url(env: String, project: String): String =
@@ -58,6 +81,18 @@ final case class PreviewConfig(domain: String,
 
   /** 入口の Cookie の名前（https なら __Host- を付け、環境のホストだけに効かせる. ほかのホストからは置けない）. */
   def gatewayCookieName: String = if secure then s"__Host-$gatewayCookie" else gatewayCookie
+}
+
+/**
+ * 環境の外向きの通信. network は pod の podman のネットワーク（PREVIEW_NETWORK. None なら podman の既定）.
+ * open は環境から内部のアドレスへ届いてよいか（PREVIEW_EGRESS=open. 開発用）、probes は届かないことを確かめる宛先
+ * （PREVIEW_EGRESS_PROBE. 既定は sweka の DB）.
+ */
+final case class PreviewEgress(network: Option[String] = None, open: Boolean = false, probes: List[(String, Int)] = Nil)
+
+object PreviewConfig {
+  val HealthTimeout: FiniteDuration = 3.minutes
+  val GatewayTtl: FiniteDuration = 12.hours
 }
 
 /**
@@ -74,4 +109,18 @@ object Res {
   /** 失敗の結果. detail を省くとコードの既定の文言. */
   def fail[A](code: sweka.core.ErrorCode, detail: String | Null = null): Res[A] =
     IO.pure(Left(AppError(code, Option(detail))))
+
+  /** 「直近のログイン」とみなす長さ. */
+  val RecentLogin: java.time.Duration = java.time.Duration.ofMinutes(15)
+
+  /**
+   * 画面のセッションで、直近（RecentLogin のあいだ）にログインした人だけ f.
+   * 承認を弱める変更・管理者の付け外しなど、漏れた API キー・置き忘れた画面で行われると困る操作に使う.
+   */
+  def recentSession[A](s: sweka.core.AuthSession)(f: => Res[A]): Res[A] =
+    if !s.isSession then fail(sweka.core.ErrorCode.SessionOnly)
+    else
+      IO.realTimeInstant.flatMap(now =>
+        if s.recentLogin(now, RecentLogin) then f else fail(sweka.core.ErrorCode.ReauthRequired)
+      )
 }

@@ -38,7 +38,7 @@ class GuardsSpec extends CatsEffectSuite {
   test("CSRF: Cookie のセッションの更新は、画面のヘッダーがあり、自分のサイトからのものだけ受け付ける") {
     val app = Guards(ok, cfg).orNotFound
     def post(headers: (String, String)*) =
-      Request[IO](Method.POST, uri"/api/projects").addCookie(cfg.cookieName, "x").putHeaders(headers.map(h =>
+      Request[IO](Method.POST, uri"/api/projects").addCookie(cfg.sessionCookieName, "x").putHeaders(headers.map(h =>
         Header.Raw(CIString(h._1), h._2)
       )*)
     val mark = Guards.CsrfHeader -> "1"
@@ -114,7 +114,7 @@ class GuardsSpec extends CatsEffectSuite {
 
   test("CSRF: 画面の開発サーバー（localhost）からの要求は、DEV_LOGIN のときだけ通す") {
     def post(c: ApiConfig) = Guards(ok, c).orNotFound.run(
-      Request[IO](Method.POST, uri"/api/projects").addCookie(cfg.cookieName, "x")
+      Request[IO](Method.POST, uri"/api/projects").addCookie(c.sessionCookieName, "x")
         .putHeaders("Origin" -> "http://localhost:5207", Guards.CsrfHeader -> "1")
     )
     val local = cfg.copy(publicUrl = "http://localhost:8128", cookieSecure = false)

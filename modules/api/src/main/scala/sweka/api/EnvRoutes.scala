@@ -17,6 +17,7 @@ final class EnvRoutes(projects: ProjectService, envs: EnvService, val sessions: 
     case req @ GET -> Root / "api" / "projects" / p / "envs" / e / "logs" => getLogs(req, p, e)
     case req @ POST -> Root / "api" / "projects" / p / "envs" / e / "sql" => postSql(req, p, e)
     case req @ DELETE -> Root / "api" / "projects" / p / "envs" / e => deleteEnv(req, p, e)
+    case req @ POST -> Root / "api" / "projects" / p / "envs" / e / "gateway-token" => postGatewayToken(req, p, e)
   }
 
   /** すべての環境（デプロイトークンなら、そのプロジェクトの環境だけ）. */
@@ -38,7 +39,7 @@ final class EnvRoutes(projects: ProjectService, envs: EnvService, val sessions: 
         param(req, "reset").contains("true"),
         !param(req, "wait").contains("false")
       )
-      respond(projects.withProject(p, c, Need.Deploy)(pr => envs.deploy(pr, c, e, req.body, opts))) { o =>
+      respond(projects.withProject(p, c, Need.Preview(e))(pr => envs.deploy(pr, c, e, req.body, opts))) { o =>
         if o.accepted then Accepted(o.result)
         else if o.result.env.status == EnvStatus.Ready then Ok(o.result)
         else IO.pure(Response[IO](Status.UnprocessableContent).withEntity(o.result))
@@ -74,6 +75,12 @@ final class EnvRoutes(projects: ProjectService, envs: EnvService, val sessions: 
 
   private def deleteEnv(req: Request[IO], p: String, e: String): IO[Response[IO]] =
     callerOf(req)(c =>
-      respond(withEnv(c, p, e, Need.Deploy)((pr, env) => envs.delete(pr, env, c, "手で消した")))(_ => NoContent())
+      respond(withEnv(c, p, e, Need.Preview(e))((pr, env) => envs.delete(pr, env, c, "手で消した")))(_ => NoContent())
+    )
+
+  /** 入口だけを通れる短命のトークン（smoke などに渡す. デプロイトークンそのものをプルリクエストのコードに見せないため）. */
+  private def postGatewayToken(req: Request[IO], p: String, e: String): IO[Response[IO]] =
+    callerOf(req)(c =>
+      respond(withEnv(c, p, e, Need.Preview(e))((pr, env) => projects.gatewayToken(pr, env.name, c)))(Created(_))
     )
 }

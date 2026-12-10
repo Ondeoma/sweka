@@ -68,7 +68,8 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth) {
     },
     Tool(
       "env_sql",
-      "環境の DB（PostgreSQL）に読み取り専用で SQL を流し、結果を CSV で返す（行数の上限つき・10 秒で打ち切り）。書き込みはできない。",
+      "環境の DB（PostgreSQL）に読み取り専用で SQL を流し、結果を CSV で返す（1 つの文だけ・行数の上限つき・10 秒で打ち切り）。" +
+        "書き込みはできない。API の POST を使うので、write スコープの APIキーが要る（デプロイトークンでは使えない）。",
       schema(
         List("project", "env", "sql"),
         projectArg,
@@ -76,7 +77,7 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth) {
         "sql" -> str("SQL（select など）"),
         "max_rows" -> int("返す行数の上限（既定 100、最大 1000）")
       ),
-      readOnly = true
+      readOnly = false
     ) { (call, a) =>
       (target(a), need(a, "sql")).tupled.withArgs { case ((p, e), q) =>
         val body = Json.obj("sql" -> q.asJson, "maxRows" -> a.get[Int]("max_rows").toOption.asJson)

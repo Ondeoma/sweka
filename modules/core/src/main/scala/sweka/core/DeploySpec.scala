@@ -33,7 +33,7 @@ final case class DeploySpec(main: String,
 
 object DeploySpec {
 
-  /** DB に記録した記述を読む（項目が無ければ既定値. 前の版で記録した、image・command の無いものも読めるように）. */
+  /** DB に記録した記述を読む（項目が無ければ既定値）. */
   given Decoder[DeploySpec] = Decoder.instance { c =>
     val d = DeploySpec("", 0)
     def or[A: Decoder](k: String, v: A) = c.getOrElse[A](k)(v)

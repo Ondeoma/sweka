@@ -18,7 +18,7 @@ import java.time.Instant
  */
 final class SessionAuth(users: UserStore, projects: ProjectStore, cfg: ApiConfig) {
 
-  private val cookie = new SessionCookie(cfg.cookieName, cfg.cookieSecure, cfg.sessionTtl)
+  private val cookie = new SessionCookie(cfg.sessionCookieName, cfg.cookieSecure, cfg.sessionTtl)
 
   private def isAdmin(u: User, gs: List[Group]) = u.isAdmin || gs.exists(g => cfg.adminGroups.contains(g.name))
 
@@ -29,26 +29,29 @@ final class SessionAuth(users: UserStore, projects: ProjectStore, cfg: ApiConfig
   def fromRequest(req: Request[IO]): IO[Option[AuthSession]] =
     if req.headers.get[Authorization].isDefined then
       HttpParts.bearer(req).filter(ApiKeys.looksLike).fold(IO.pure(None))(byApiKey)
-    else cookie.hash(req).fold(IO.pure(None))(bySessionHash)
+    else cookie.hash(req).fold(IO.pure(None))(bySessionHash(_))
 
   private def byApiKey(token: String): IO[Option[AuthSession]] =
     users.findKey(Crypto.sha256(token), Instant.now()).map(_.map {
       (u, gs, kid, scopes) => AuthSession(u, gs, isAdmin(u, gs), AuthVia.ApiKey(kid, scopes.flatMap(Scope.parse).toSet))
     })
 
-  /** 画面のセッションのハッシュから. */
-  private def bySessionHash(hash: Array[Byte]): IO[Option[AuthSession]] =
-    users.findSession(hash, Instant.now()).map(_.map((u, gs) => AuthSession(u, gs, isAdmin(u, gs))))
+  /** 画面のセッション（gateway なら入口のセッション）のハッシュから. */
+  private def bySessionHash(hash: Array[Byte], gateway: Boolean = false): IO[Option[AuthSession]] =
+    users.findSession(hash, Instant.now(), gateway).map(_.map((u, gs, at) =>
+      AuthSession(u, gs, isAdmin(u, gs), loginAt = Some(at))
+    ))
 
   /**
    * 入口のセッション（環境のホストの Cookie）. 画面のセッションと同じ表に、別の名前空間のハッシュで置く
    * （入口の Cookie の値を sweka 本体のセッションとしては使えず、その逆もできないように）.
    */
-  def gatewaySession(token: String): IO[Option[AuthSession]] = bySessionHash(SessionAuth.gatewayHash(token))
+  def gatewaySession(token: String): IO[Option[AuthSession]] =
+    bySessionHash(SessionAuth.gatewayHash(token), gateway = true)
 
   /** 入口のセッションを作る（環境のホストで、一度だけ使えるコードと引き替えに）. */
   def issueGateway(token: String, userId: java.util.UUID, expires: Instant): IO[Unit] =
-    users.createSession(SessionAuth.gatewayHash(token), userId, expires)
+    users.createSession(SessionAuth.gatewayHash(token), userId, expires, gateway = true)
 
   /** 呼び出し元: デプロイトークンか、人（セッション・人の APIキー）. */
   def caller(req: Request[IO]): IO[Option[Caller]] =

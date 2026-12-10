@@ -102,7 +102,7 @@ class StoreSpec extends DbSuite {
     for {
       u <- newUser(users, "トークンの人")
       p <- newProject(store, u)
-      t <- store.createToken(p.id, "ci", "sweka_dt_abc", hash(s"t-${p.id}"), u.id)
+      t <- store.createToken(p.id, "ci", "sweka_dt_abc", hash(s"t-${p.id}"), Some(u.id), List("preview"))
       found <- store.findToken(hash(s"t-${p.id}"), now)
       list <- store.tokens(p.id)
       revoked <- store.revokeToken(p.id, t.id)
@@ -125,8 +125,13 @@ class StoreSpec extends DbSuite {
       u <- newUser(users, "環境の人")
       p <- newProject(store, u)
       port = 20000 + scala.util.Random.nextInt(10000)
-      id <- store.createEnv(p.id, "pr-1", port, "secret", "環境の人").map(_.get)
-      dup <- store.createEnv(p.id, "pr-1", port + 1, "secret", "環境の人")
+      id <- store.createEnv(p.id, "pr-1", port, "secret", "環境の人", 100000, 2).map(_.toOption.flatten.get)
+      dup <- store.createEnv(p.id, "pr-1", port + 1, "secret", "環境の人", 100000, 2)
+      // プロジェクトの上限（2 個）・全体の上限
+      second <- store.createEnv(p.id, "pr-2", port + 2, "secret", "環境の人", 100000, 2)
+      third <- store.createEnv(p.id, "pr-3", port + 3, "secret", "環境の人", 100000, 2)
+      total <- store.createEnv(p.id, "pr-4", port + 4, "secret", "環境の人", 0, 10)
+      _ <- second.toOption.flatten.traverse_(store.deleteEnv)
       _ <- store.markDeploying(id, Some("abc"), Some("feature/x"))
       deploying <- store.envById(id)
       now = java.time.Instant.now()
@@ -143,7 +148,10 @@ class StoreSpec extends DbSuite {
       _ <- store.deleteEnv(id)
       can <- store.delete(p.id)
     } yield {
-      assertEquals(dup, None)
+      assertEquals(dup, Right(None))
+      assert(second.exists(_.isDefined), second.toString)
+      assertEquals(third, Left(EnvLimitHit.Project))
+      assertEquals(total, Left(EnvLimitHit.Total))
       assertEquals(deploying.map(e => (e.status, e.sha, e.ref)), Some(("deploying", Some("abc"), Some("feature/x"))))
       assertEquals(ready.map(e => (e.status, e.version, e.spec)), Some(("ready", Some("v1"), Some(spec))))
       // 失敗しても、読めた deploy.yml は残す（後始末に使う）

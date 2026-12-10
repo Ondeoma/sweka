@@ -36,7 +36,7 @@ final class AuthRoutes(oidc: Option[OidcClient],
     val idp = oidc.map(OidcLoginFlow.Idp(_))
     // state をこのブラウザの Cookie にも入れ、戻ってきたときに照合する（他人のログインを踏ませる攻撃を防ぐ）
     val cookie = OidcLoginFlow.StateCookie(
-      "sweka_login_state",
+      cfg.loginStateCookieName,
       cfg.cookieSecure,
       maxAge = 900,
       clear = OidcLoginFlow.Clear.Never,

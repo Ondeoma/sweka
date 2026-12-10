@@ -165,6 +165,10 @@ object Rollout {
     else if target.twoPerson && d.requestedBy.contains(approver) then Left(ErrorCode.SelfApproval)
     else Right(())
 
+  /** 配置先の設定の変更が、承認を弱めるか（承認を要らなくする・2 人の目を外す）. */
+  def weakens(current: Target, requiresApproval: Boolean, twoPerson: Boolean): Boolean =
+    (current.requiresApproval && !requiresApproval) || (current.twoPerson && !twoPerson)
+
   /** 依頼したときの最初の状態（承認が要る配置先なら承認待ち）. */
   def initial(target: Target): String = if target.requiresApproval then DeployState.Pending else DeployState.Approved
 }

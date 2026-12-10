@@ -45,8 +45,15 @@ enum AuthVia {
     scopes: Set[Scope])
 }
 
-/** 認証済みの利用者。isAdmin はシステム管理者（ADMIN_GROUPS の所属、または画面で管理者にしたユーザー）。 */
-final case class AuthSession(user: User, groups: List[Group], isAdmin: Boolean, via: AuthVia = AuthVia.Session) {
+/**
+ * 認証済みの利用者。isAdmin はシステム管理者（ADMIN_GROUPS の所属、または画面で管理者にしたユーザー）。
+ * loginAt は画面のセッションを作った時刻（ログインした時刻. API キーでは None）。
+ */
+final case class AuthSession(user: User,
+                             groups: List[Group],
+                             isAdmin: Boolean,
+                             via: AuthVia = AuthVia.Session,
+                             loginAt: Option[Instant] = None) {
 
   /** 更新系の操作ができるか（read スコープだけのキーは不可）。 */
   def canWrite: Boolean = via match {
@@ -64,6 +71,10 @@ final case class AuthSession(user: User, groups: List[Group], isAdmin: Boolean, 
 
   def isSession: Boolean = via == AuthVia.Session
 
+  /** 画面のセッションで、within のあいだにログインしたか（承認の設定など、弱めると困る操作の前に確かめる）。 */
+  def recentLogin(now: Instant, within: java.time.Duration): Boolean =
+    isSession && loginAt.exists(t => !t.isBefore(now.minus(within)))
+
   def scopeStrings: List[String] = via match {
     case AuthVia.ApiKey(_, s) => s.toList.map(_.asString).sorted
     case _ => List("read", "write")
@@ -73,8 +84,75 @@ final case class AuthSession(user: User, groups: List[Group], isAdmin: Boolean, 
 /** プロジェクト（1 つのサービス・リポジトリ）. repo は spiwakawaka のリポジトリ（<名前空間>/<名前>. 空なら Webhook のリポジトリを確かめない）. */
 final case class Project(id: UUID, name: String, repo: String, hookSecret: Option[String], createdAt: Instant)
 
-/** デプロイトークン（CI 用. 1 つのプロジェクトに属し、配布・環境の削除・入口の通過だけができる）. */
-final case class DeployToken(id: UUID, projectId: UUID, name: String)
+/**
+ * デプロイトークンの範囲（スコープ）.
+ * Preview: 環境の配布・削除・入口の通過. Release: リリースを作る. Deploy: デプロイの依頼・取り消し（target が None ならすべての配置先）.
+ * Gateway: 入口の通過だけ（1 つの環境に結び付けた短命のトークン. smoke などに渡す）.
+ */
+enum DeployScope {
+  case Preview, Release, Gateway
+  case Deploy(target: Option[String])
+
+  def asString: String = this match {
+    case Preview => "preview"
+    case Release => "release"
+    case Gateway => "gateway"
+    case Deploy(None) => "deploy"
+    case Deploy(Some(t)) => s"deploy:$t"
+  }
+}
+
+object DeployScope {
+
+  /** 文字列から（deploy:<配置先> の配置先は名前の決まりを確かめる）. */
+  def parse(s: String): Option[DeployScope] = s.trim.toLowerCase match {
+    case "preview" => Some(Preview)
+    case "release" => Some(Release)
+    case "gateway" => Some(Gateway)
+    case "deploy" => Some(Deploy(None))
+    case d if d.startsWith("deploy:") && sweka.shared.Rules.targetName(d.drop(7)) => Some(Deploy(Some(d.drop(7))))
+    case _ => None
+  }
+
+  /** 発行するときに選べるもの（gateway は sweka が発行する短命のトークンだけ）. */
+  def issuable(s: DeployScope): Boolean = s != Gateway
+}
+
+/**
+ * デプロイトークン（CI 用. 1 つのプロジェクトに属し、scopes の操作だけができる）.
+ * envPrefix があれば、その頭の名前の環境だけ. envName があれば、その環境だけ（入口の短命のトークン）.
+ * createdBy は発行した人（2 人の目では、トークンで依頼したものを発行した人の依頼とみなす）.
+ */
+final case class DeployToken(id: UUID,
+                             projectId: UUID,
+                             name: String,
+                             scopes: Set[DeployScope] = Set(DeployScope.Preview),
+                             envPrefix: Option[String] = None,
+                             envName: Option[String] = None,
+                             createdBy: Option[UUID] = None) {
+
+  /** 環境の名前が、このトークンの絞り込みに合うか. */
+  def envAllowed(env: String): Boolean = envName.forall(_ == env) && envPrefix.forall(env.startsWith)
+
+  /** プロジェクトの情報・リリース・デプロイを見られるか（入口だけのトークンは不可）. */
+  def canView: Boolean = scopes.exists(_ != DeployScope.Gateway)
+
+  def canPreview(env: String): Boolean = scopes(DeployScope.Preview) && envAllowed(env)
+
+  def canRelease: Boolean = scopes(DeployScope.Release)
+
+  /** その配置先へのデプロイを依頼・取り消しできるか. */
+  def canRollout(target: String): Boolean =
+    scopes(DeployScope.Deploy(None)) || scopes(DeployScope.Deploy(Some(target)))
+
+  def canRolloutAny: Boolean = scopes.exists {
+    case DeployScope.Deploy(_) => true
+    case _ => false
+  }
+
+  /** 入口を通れるか（自分のプロジェクトの、絞り込みに合う環境だけ）. */
+  def canPass(env: String): Boolean = (scopes(DeployScope.Preview) || scopes(DeployScope.Gateway)) && envAllowed(env)
+}
 
 /**
  * 環境. hostPort は pod のアプリのポートを出す 127.0.0.1 のポート. secret は作るときの乱数（${random}・DB のパスワードの元. 入れ替えても変えない）.
@@ -116,15 +194,22 @@ enum Caller {
     case Token(_) => None
   }
 
+  /** 更新系の操作ができるか（人の read スコープのキー・入口だけのトークンは不可. 細かい範囲は API が確かめる）. */
+  def canWrite: Boolean = this match {
+    case Person(s) => s.canWrite
+    case Token(t) => t.canView
+  }
+
+  /** 依頼した人（2 人の目の判定に使う. トークンなら、そのトークンを発行した人）. */
+  def requester: Option[UUID] = this match {
+    case Person(s) => Some(s.user.id)
+    case Token(t) => t.createdBy
+  }
+
   /** 記録に残す名前（人はユーザー名、トークンは「トークン: 名前」）. */
   def label: String = this match {
     case Person(s) => s.user.name
     case Token(t) => s"トークン: ${t.name}"
   }
 
-  /** 更新系の操作ができるか（人の read スコープのキーは不可. デプロイトークンは配布・削除ができる）. */
-  def canWrite: Boolean = this match {
-    case Person(s) => s.canWrite
-    case Token(_) => true
-  }
 }

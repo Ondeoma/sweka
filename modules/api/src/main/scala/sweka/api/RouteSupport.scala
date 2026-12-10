@@ -69,11 +69,14 @@ trait RouteSupport extends RouteHelpers {
   protected def sessionOnly(req: Request[IO])(f: AuthSession => IO[Response[IO]]): IO[Response[IO]] =
     authed(req)(s => if s.isSession then f(s) else err(ErrorCode.SessionOnly))
 
-  protected def urlEncode(s: String): String = java.net.URLEncoder.encode(s, "UTF-8")
+  protected def urlEncode(s: String): String = RouteSupport.urlEncode(s)
 
 }
 
 object RouteSupport {
+
+  /** URL の問い合わせの値にする（ルートと入口で共用）. */
+  def urlEncode(s: String): String = java.net.URLEncoder.encode(s, "UTF-8")
 
   /** 読めなかった場所（JSON のパス. 値は含まない）. */
   def where(e: Throwable): String =

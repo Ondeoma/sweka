@@ -8,14 +8,14 @@ push した版を、本番と同じ配布物（`scripts/dist.sh` の `dist/`）�
   配布物を受け取るたびにアプリを入れ替え、DB は残します（`?reset=true` で作り直す）
 - **中身**: アプリ（JRE のイメージに配布物を読み込み専用で載せる）＋ 使い捨ての PostgreSQL ＋ 入口からの中継。S3 は共用の ScalaS3 に環境ごとのバケット
 - **動かし方の記述**: 各リポジトリの `.sbirds/deploy.yml`（起動するクラス・ポート・health・環境変数. 配布物と一緒に受け取る）
-- **入口**: sweka のログイン（sruru）で通すか、`X-Sweka-Token` ヘッダーに API キー・デプロイトークンを付けて通します。どちらもアプリへは渡しません。
+- **入口**: sweka のログイン（sruru）で通すか、`X-Sweka-Token` ヘッダーに API キー・デプロイトークン（範囲に preview があるもの）・入口だけのトークンを付けて通します。どれもアプリへは渡しません。
   環境の中では `DEV_LOGIN` を使えます
 - **後始末**: プルリクエストを閉じたら（spiwakawaka・GitHub・Forgejo・Gitea の Webhook）消します。`IDLE_DAYS` 日使われない環境も消します。sweka が落ちた跡（pod・ボリューム・バケット）は起動時に片付けます
 - **デプロイの窓口**: プレビューで確かめた配布物を「リリース」にして、ステージング・本番などの「配置先」へ同じものを置きます。
   配置先の機械では agent（`sweka.agent.Main`）が置くべき版を取りに来て、1 台ずつ入れ替えます（失敗したら前の版に戻す）。
   承認が要る配置先（本番は既定で要る）は、プロジェクトの管理者が画面で承認するまで動きません。sweka は記録・承認・指示だけをし、本番の秘密や機械の権限を持ちません
 - **画面**: 環境の一覧・詳細とアプリのログ・デプロイ（デプロイ・リリース・配置先）・プロジェクトの設定・個人設定（API キー）・管理
-- **MCP**: MCP のクライアント（Claude Code など）から環境の一覧・状態・ログを見て、環境の DB に読み取り専用で SQL を流せます。リリース・デプロイの参照と、デプロイの依頼もできます（承認はできません）
+- **MCP**: MCP のクライアント（Claude Code など）から環境の一覧・状態・ログを見て、環境の DB に読み取り専用のロールで SQL を流せます。リリース・デプロイの参照と、デプロイの依頼もできます（承認はできません）
 - **兄弟のサービスとの連携**: ログインとアイコンは **sruru**（IdP）、観測は **skorimako**、Webhook は **spiwakawaka**
 - レスポンシブ対応、ダークモード
 
@@ -26,6 +26,9 @@ push した版を、本番と同じ配布物（`scripts/dist.sh` の `dist/`）�
 [skorimako](https://github.com/Ondeoma/skorimako)（オブザーバビリティ）、[sruru](https://github.com/Ondeoma/sruru)（IdP）。
 
 設計の詳細は [docs/design.md](docs/design.md)。
+
+**前提**: sweka は、信頼できる開発者のチームが、自分たちのリポジトリのプレビューを動かすための道具です。プレビューのアプリはリポジトリのコード（プルリクエストの中身）をそのまま動かすので、
+信頼できない人のコードを動かす場（公開のプルリクエストを誰でも動かせる CI など）には使わないでください。fork からのプルリクエストには、デプロイトークンを渡さないでください。
 
 ## 構成
 
@@ -111,8 +114,9 @@ SWEKA_URL=... SWEKA_TOKEN=... ../sweka/tools/preview.sh pr-12 --smoke           
 - `scripts/dist.sh`（`SWEKA_BUILD`）を実行し、`dist/`（`SWEKA_DIST`）の中身と `.sbirds/deploy.yml` を tar.gz にして `PUT /api/projects/<p>/envs/<環境>` に送ります。
   準備ができたら URL を出し、失敗したら理由とアプリのログの末尾を出して、0 以外で終わります。
 - オプション: `--project`（既定はディレクトリの名前）・`--deploy <deploy.yml>`・`--no-build`・`--reset`（DB とバケットを作り直す）・`--no-wait`・`--smoke`。
-- `--smoke` は、`X-Sweka-Token` を付ける `.curlrc` を一時ディレクトリに作り、`CURL_HOME` で `scripts/smoke.sh` の curl に読ませます。
-- トークンは環境変数から読み、コマンドラインには出しません。
+- `--smoke` は、その環境の入口だけを通れる短命（30 分）のトークンを sweka に発行させ（`POST …/envs/<環境>/gateway-token`）、それを `X-Sweka-Token` に付ける `.curlrc` を一時ディレクトリに作り、`CURL_HOME` で `scripts/smoke.sh` の curl に読ませます。
+- トークンは環境変数から読み、コマンドラインには出しません。配布物を作るコマンドと `smoke.sh`（リポジトリのコード）には `SWEKA_TOKEN` を見せません。
+- プルリクエストの CI に置くのは、範囲が「プレビュー」だけで、環境の名前の頭を `pr-` に絞ったデプロイトークンにします（下の「デプロイトークンの範囲」）。
 
 ## 本番・ステージングへ置く（デプロイの窓口）
 
@@ -188,14 +192,21 @@ sweka を動かす機械には podman が要ります（sweka を動かす利用
 | `APP_IMAGE`・`PG_IMAGE`・`RELAY_IMAGE` | アプリ（既定 `eclipse-temurin:25-jre`）・PostgreSQL（既定 `groonga/pgroonga:4.1.0-alpine-17-slim`。PGroonga を使うサービスがあるため）・中継（既定 `busybox:1.37`）のイメージ |
 | `APP_IMAGES` | `deploy.yml` の `image` に許すイメージ（`,` 区切り。末尾が `/` なら頭が一致するもの。既定 `docker.io/library/`。`APP_IMAGE` はいつも許す） |
 | `S3_ENDPOINT`・`S3_ACCESS_KEY`・`S3_SECRET_KEY`・`S3_REGION` | 共用の S3（バケットを作る・消す権限が要る）。無ければ `preview.s3: true` の配布を断る |
+| `PREVIEW_S3_SHARE_KEY` | `true` で、`PREVIEW_S3_ACCESS_KEY` が無いときに sweka の鍵を環境に渡す（開発用。`DEV_LOGIN` のときだけ効く） |
 | `S3_PUBLIC_ENDPOINT` | 環境の中から見た共用の S3 の URL（既定 `http://host.containers.internal:<S3 のポート>`） |
-| `PREVIEW_S3_ACCESS_KEY`・`PREVIEW_S3_SECRET_KEY` | 環境のアプリに渡す S3 の鍵（勧める）。環境のバケットを作るときに、バケットのポリシーでこの鍵にそのバケットの中身の読み書きだけを許す。無ければ sweka の鍵をそのまま渡す（リリースのバケットにも届く） |
+| `PREVIEW_S3_ACCESS_KEY`・`PREVIEW_S3_SECRET_KEY` | 環境のアプリに渡す S3 の鍵（`preview.s3: true` に要る）。環境のバケットを作るときに、バケットのポリシーでこの鍵にそのバケットの中身の読み書きだけを許す。無ければ `preview.s3: true` の配布を断る（sweka の鍵は渡さない） |
 | `MAX_ENVS` | 同時に置ける環境の数（既定 12） |
+| `MAX_ENVS_PER_PROJECT` | 1 つのプロジェクトが同時に置ける環境の数（既定 6） |
+| `PREVIEW_EGRESS` | `restricted`（既定）: 配布の前に、環境から内部のアドレス（`PREVIEW_EGRESS_PROBE`）へ届かないことを確かめ、届くなら配布を断る。`open`: 確かめない（開発用） |
+| `PREVIEW_EGRESS_PROBE` | 環境から届いてはいけない `ホスト:ポート`（カンマ区切り。既定は `DATABASE_URL` の DB。localhost なら `host.containers.internal`） |
+| `PREVIEW_NETWORK` | 環境の pod をつなぐ podman のネットワーク（既定は podman の既定。外向きを絞ったネットワークを用意したときに指定する） |
+| `PREVIEW_APP_USER` | アプリのコンテナを動かす利用者（既定 `65534:65534`。`image` にするとイメージの既定） |
+| `PREVIEW_CPUS` | アプリのコンテナの CPU の上限（既定 1.0。0 なら上限なし） |
 | `IDLE_DAYS` | 配布も入口の利用も無い環境を消すまでの日数（既定 7） |
 | `MAX_DIST_MB` | 受け取る配布物の上限（既定 512） |
 | `HEALTH_TIMEOUT` | health が通るのを待つ秒数（既定 180） |
 | `PODMAN_REMOTE` | `true` で podman がほかの機械にある（`PODMAN='podman --connection other'`）とみなし、配布物をボリュームに読み込んで載せる |
-| `PODMAN_ADDR` | pod のポートを出す・つなぐアドレス（既定 `127.0.0.1`。ほかの機械の podman なら、その機械の内側のアドレス） |
+| `PODMAN_ADDR` | pod のポートを出す・つなぐアドレス（既定 `127.0.0.1`）。ループバック以外にすると、そのアドレスに届く人は入口を通らずに環境のアプリ・DB に届くため、`PODMAN_ADDR_EXPOSED=true` を添えたときだけ受け付ける（ほかの機械の podman なら、SSH のトンネルか WireGuard などの閉じた経路の中のアドレスにする） |
 | `RELEASE_BUCKET` | リリースを置く共用の S3 のバケット（既定 `sweka-releases`） |
 | `RELEASE_KEEP` | プロジェクトごとに残すリリースの数（既定 20。どこかの配置先で今使っているものは消さない） |
 | `OUTBOUND_ALLOW_HOSTS`・`OUTBOUND_ALLOW_PRIVATE` | stui への通知で、内側のアドレスに送ってよいホスト（カンマ区切り）・内側のアドレスをすべて許す（`true`。開発用） |
@@ -211,27 +222,43 @@ sweka を動かす機械には podman が要ります（sweka を動かす利用
 
 ## API
 
-- **API キー**: 個人設定で発行する（`sweka_…`。スコープは read・write）。あなたの権限で使う。
-- **デプロイトークン**: プロジェクトの設定で発行する（`sweka_dt_…`）。そのプロジェクトの配布・環境の削除・入口の通過だけができる。
-- どちらも `Authorization: Bearer <キー>` で送る（入口では `X-Sweka-Token: <キー>`）。
+- **API キー**: 個人設定で発行する（`sweka_…`。スコープは read・write）。あなたの権限で使う。承認の設定を弱める変更・配置先の削除・管理者の付け外しはできない（画面から）。
+- **デプロイトークン**: プロジェクトの設定で発行する（`sweka_dt_…`）。そのプロジェクトの、選んだ範囲のことだけができる（下の表）。
+- **入口だけのトークン**: `POST /api/projects/{p}/envs/{環境}/gateway-token` で発行する（30 分。その環境の入口を通るだけ。CI の smoke 用）。
+- どれも `Authorization: Bearer <キー>` で送る（入口では `X-Sweka-Token: <キー>`）。
+
+### デプロイトークンの範囲
+
+| 範囲 | できること |
+|---|---|
+| `preview` | 環境の配布・作り直し・削除・状態を見る・入口を通る・入口だけのトークンの発行（環境の名前の頭で絞れる。例: `pr-`） |
+| `release` | リリースを作る（`PUT …/releases`。`POST …/envs/{環境}/release` は `preview` も要る） |
+| `deploy` | すべての配置先へデプロイを依頼する・取り消す |
+| `deploy:<配置先>` | その配置先にだけ依頼する・取り消す（例: `deploy:staging`） |
+
+- 発行のときに範囲を選ばなければ `preview` だけになります。
+- **既存のトークンの扱い（移行）**: 範囲ができる前に発行したトークンは、マイグレーション（`V2__token_scopes.sql`）で `preview`・`release`・`deploy` を持ち、これまでどおり動きます。
+  プルリクエストの CI に置いているものは、範囲を `preview`・環境の名前の頭を `pr-` にして発行し直し、古いトークンを失効させてください。
+  main の CI には `release`（と `deploy:staging` など、要る配置先だけ）のトークンを置きます。
 
 | API | 内容 |
 |---|---|
 | `GET /api/projects`・`POST /api/projects` | プロジェクトの一覧・作成（作成はシステム管理者） |
 | `GET`・`PATCH`・`DELETE /api/projects/{p}` | プロジェクトの情報・リポジトリの変更・削除（削除は `?confirm={p}` が要り、環境が残っていれば断る） |
-| `GET`・`PUT /api/projects/{p}/admins` | プロジェクトの管理者 |
+| `GET`・`PUT /api/projects/{p}/admins` | プロジェクトの管理者（変更は画面のセッションで直近にログインした人だけ。100 人まで） |
 | `GET`・`POST /api/projects/{p}/tokens`・`DELETE …/tokens/{ID}` | デプロイトークンの一覧・発行（画面のセッションからだけ）・失効 |
 | `POST`・`DELETE /api/projects/{p}/hook-secret` | Webhook の秘密の作り直し（このときだけ見せる）・削除 |
 | `GET /api/projects/{p}/audit` | プロジェクトの監査ログ |
 | `GET /api/envs`・`GET /api/projects/{p}/envs` | 環境の一覧 |
 | `PUT /api/projects/{p}/envs/{環境}?sha=&ref=&reset=&wait=` | 配布物（tar.gz）を受け取り、作る・入れ替える。準備ができたら 200、失敗は 422（どちらも環境とログの末尾）、`wait=false` なら 202 |
 | `GET`・`DELETE /api/projects/{p}/envs/{環境}` | 環境の状態・削除 |
+| `POST /api/projects/{p}/envs/{環境}/gateway-token` | その環境の入口だけを通れる、30 分のトークンを発行する（`{"token": …, "expiresAt": …}`） |
 | `GET /api/projects/{p}/envs/{環境}/logs?lines=` | アプリのログの末尾（人だけ） |
-| `POST /api/projects/{p}/envs/{環境}/sql` | 環境の DB に読み取り専用で SQL を流す（`{"sql": …, "maxRows": …}`。人だけ。psql のコマンド〈`\` で始まるもの〉は不可） |
+| `POST /api/projects/{p}/envs/{環境}/sql` | 環境の DB に読み取り専用のロールで SQL を流す（`{"sql": …, "maxRows": …}`。人だけ。文は 1 つだけ。psql のコマンド〈`\` で始まるもの〉は不可） |
 | `GET /api/projects/{p}/releases`・`GET …/releases/{番号}` | リリースの一覧・1 つ |
 | `PUT /api/projects/{p}/releases?sha=&ref=&note=` | 配布物（tar.gz）をリリースにする。新しく作れば 201、同じ中身があれば 200 |
 | `POST /api/projects/{p}/envs/{環境}/release` | プレビュー環境の今の配布物をリリースにする |
-| `GET`・`POST /api/projects/{p}/targets`・`PATCH`・`DELETE …/targets/{配置先}` | 配置先の一覧・作成・変更・削除（管理者） |
+| `GET`・`POST /api/projects/{p}/targets`・`PATCH`・`DELETE …/targets/{配置先}` | 配置先の一覧・作成・変更・削除（管理者。承認を外す・2 人の目を外す変更と削除は、画面のセッションで直近〈15 分〉にログインした人だけ） |
 | `POST …/targets/{配置先}/nodes`・`POST …/nodes/{ノード}/token`・`DELETE …/nodes/{ノード}` | ノードを足す・agent のトークンを作り直す（画面のセッションからだけ）・外す |
 | `GET`・`POST /api/projects/{p}/deployments` | デプロイの一覧（`?target=&active=true`）・依頼（`{"release": 12, "target": "staging", "note": …}`） |
 | `GET /api/projects/{p}/deployments/{番号}` | デプロイの状態とノードごとの進み具合 |
@@ -240,7 +267,7 @@ sweka を動かす機械には podman が要ります（sweka を動かす利用
 | `POST /api/deployments/approve` | まとめて承認（`{"items": [{"project": "skea", "number": 12}, …]}`、100 件まで。画面のセッションからだけ。結果は 1 件ずつ `ok`・`message`） |
 | `POST …/deployments/{番号}/cancel` | 取り消し（実行中なら、いま置いているノードのあとを飛ばす） |
 | `POST /api/agent/poll`・`POST /api/agent/report`・`GET /api/agent/releases/{ID}` | agent 用（`Authorization: Bearer sweka_ag_…`） |
-| `POST /api/hooks/git/{p}` | spiwakawaka・GitHub・Forgejo・Gitea の Webhook（`X-Hub-Signature-256`。本文は JSON か、GitHub の form〈`payload=`〉）。プルリクエストを閉じたら `pr-<番号>` を消す。前の URL の `/api/hooks/spiwakawaka/{p}` も受ける |
+| `POST /api/hooks/git/{p}` | spiwakawaka・GitHub・Forgejo・Gitea の Webhook（`X-Hub-Signature-256`。本文は JSON か、GitHub の form〈`payload=`〉）。プルリクエストを閉じたら `pr-<番号>` を消す。同じ配送（`X-GitHub-Delivery` など）は 1 度だけ扱う |
 | `POST /mcp` | MCP（`list_envs`・`get_env`・`env_logs`・`env_sql`・`delete_env`・`list_releases`・`list_deployments`・`get_deployment`・`request_deploy`） |
 
 ```bash
@@ -250,22 +277,55 @@ claude mcp add --transport http sweka https://sweka.example.com/mcp --header "Au
 ## 安全のための決まり
 
 - 配布物は、通常のファイルとディレクトリだけを受け付けます（絶対パス・`..`・リンクは断る）。展開した中身の大きさと項目（ディレクトリを含む）の数に上限があります。
-- アプリのコンテナは、配布物を読み込み専用で載せ、`--cap-drop all`・`no-new-privileges`・メモリの上限付きで動かします。環境変数はファイル（0600）で渡し、コマンドラインに出しません。
+- アプリのコンテナは、配布物を読み込み専用で載せ、`--cap-drop all`・`no-new-privileges`・`--read-only`（書けるのは `/tmp` だけ）・root でない利用者（`PREVIEW_APP_USER`）・
+  メモリ・CPU・プロセスの数の上限付きで動かします。ログは 10MB で切り替えます。環境変数はファイル（0600）で渡し、コマンドラインに出しません。
 - pod のポートは `PODMAN_ADDR`（既定 127.0.0.1）にだけ出し、入口だけがつなぎます。入口は sweka のログインかトークンを確かめ、`X-Sweka-Token` と sweka の Cookie をアプリに渡さず、
   アプリがそれらの Cookie を置く `Set-Cookie` も捨てます。
 - 入口のログインは、sweka 本体で一度だけ使えるコード（2 分・ホストに結び付ける）を作り、環境のホストで、そのホストだけに効く Cookie（https では `__Host-sweka_gw`）に替えます。
   ほかの環境のアプリが親ドメインに同じ名前の Cookie を置いても、入口のログインは上書きされません。入口の Cookie の値は、sweka 本体のセッションとしては使えません。
 - 入口の Cookie で通す、状態を変える要求と WebSocket は、その環境のページから来たもの（Origin・`Sec-Fetch-Site`）だけを中継します。
-- デプロイトークンには、ほかのプロジェクトがあることも見せません。プロジェクトの設定は変えられず、ログ・SQL も見られません。
+- デプロイトークンには、ほかのプロジェクトがあることも見せません。プロジェクトの設定は変えられず、ログ・SQL も見られません。範囲（上の表）の外のことは `SWEKA-1025` で断ります。
+- 2 人の目の配置先で、デプロイトークンで依頼したデプロイは、そのトークンを発行した人の依頼とみなします（発行した人は承認できない）。
 - `env_sql` は `psql -c` で、読み取り専用のロール（`pg_read_all_data` だけ）・読み取り専用のトランザクション・10 秒・同時接続 3・行数の上限付きで流します（ロールの既定値でも掛ける）。
-  psql のコマンド（`\!`・`\c` など）は使えません。
-- Webhook は秘密で署名を確かめ、プロジェクトのリポジトリと違う送り元は断ります。
+  文は 1 つだけです（`set statement_timeout = 0; …` のように設定を外してから流すことはできない）。psql のコマンド（`\!`・`\c` など）は使えません。
+- Webhook は秘密で署名を確かめ、プロジェクトのリポジトリと違う送り元は断ります。プロジェクトが無い・秘密が無い・署名が違う、はどれも同じ 401 で返します（プロジェクトがあるかを見せない）。
+  同じ配送の ID は 1 日のあいだ 1 度だけ扱います。IP ごとの回数の上限（`RATE_LIMIT_PUBLIC`）も掛けます。
 - デプロイトークン・API キー・agent のトークンは DB にハッシュだけを置き、発行した直後に一度だけ見せます。
 - Cookie のセッションで状態を変える要求は、画面が付ける `X-Sweka` ヘッダーがあり、Origin（なければ Referer）・`Sec-Fetch-Site` が自分のサイトのものだけを受け付けます
   （Cookie だけを持つ curl なども断る）。`Authorization` の付いた要求は Cookie のセッションとしては扱いません。画面には CSP を付け、ほかのサイトへの埋め込みは許しません。
-- 環境のアプリに渡す S3 の鍵は、`PREVIEW_S3_ACCESS_KEY` を設定すれば、その環境のバケットだけに効きます（バケットのポリシーで許す。リリースのバケットやほかの環境のバケットには届かず、ポリシーの変更・バケットの削除もできない）。
-- 環境のアプリからの外向きの通信は制限していません。環境には本番の秘密を渡さないでください。
+- 環境のアプリに渡す S3 の鍵は `PREVIEW_S3_ACCESS_KEY` で、その環境のバケットだけに効きます（バケットのポリシーで許す。リリースのバケットやほかの環境のバケットには届かず、ポリシーの変更・バケットの削除もできない）。
+  この鍵が無ければ `preview.s3: true` の配布を断ります（sweka の鍵は渡さない）。
+- 環境のアプリからの外向きの通信は、下の「プレビューの外向きの通信」のとおり、ホストで絞ります。sweka は配布の前に、環境から内部のアドレスへ届かないことを確かめます。環境には本番の秘密を渡さないでください。
 - デプロイの承認は、画面のセッションからプロジェクトの管理者だけができます。API キー・デプロイトークン・MCP では承認できません。
+  承認の設定を弱める変更（承認を外す・2 人の目を外す）・配置先の削除・プロジェクトの管理者とシステム管理者の付け外しも、画面のセッションで、直近（15 分）にログインした人だけができます（`SWEKA-1026` なら、ログインし直す）。
+- https では、本体のセッションとログインの途中の Cookie を `__Host-` の名前で置きます（環境のアプリが親ドメインに同じ名前の Cookie を置いても、本体のセッションを固定できない）。
+  それでも環境のアプリは sweka 本体と同じサイト（registrable domain）にあるので、`PREVIEW_DOMAIN` は本体とは別の登録ドメイン（例: 本体 `sweka.example.com`・環境 `*.example-preview.net`）にすることを勧めます。
 - agent のトークンは 1 つのノードにだけ効き、そのノードに置くべきリリースしか取り出せません。agent は配布物の大きさと SHA-256 を確かめてから展開し、
   トークンを `RESTART_CMD` に渡しません。
 - sweka はノードに秘密を渡しません（配布物と指示だけ）。本番の秘密は配置先の機械に置きます。
+
+## プレビューの外向きの通信
+
+プレビューのアプリはリポジトリのコードなので、sweka の機械の内側（sweka の DB・S3・メタデータのアドレス・社内のサービス）へ出られないようにします。
+podman の pasta（rootless の既定）では、コンテナからホストのループバックと、ホストが届くすべてのアドレスへ出られるため、ホストのファイアウォールで絞ります。
+
+- sweka は配布の前に、`PREVIEW_EGRESS_PROBE` のアドレスへ環境と同じネットワークのコンテナから届くかを確かめ（`nc -z`。結果は 10 分覚える）、届く・確かめられないなら配布を `SWEKA-3013`（503）で断ります。
+  開発機などで絞らないときは `PREVIEW_EGRESS=open` にします。
+- 絞り方の例（**この機械の環境に依存するため、試していません**。使う前に、絞ったあと `PREVIEW_EGRESS=restricted` で配布できること・アプリから内部のアドレスへ届かないことを確かめてください）:
+
+```bash
+# rootful の podman: 環境用のネットワークを作り、そのブリッジからの内部・ホストへの通信を落とす
+podman network create --subnet 10.89.40.0/24 sweka-preview      # PREVIEW_NETWORK=sweka-preview
+nft add table inet sweka
+nft add chain inet sweka fwd '{ type filter hook forward priority 0; }'
+nft add chain inet sweka in  '{ type filter hook input priority 0; }'
+nft add rule inet sweka fwd ip saddr 10.89.40.0/24 ip daddr '{ 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10 }' drop
+nft add rule inet sweka in  ip saddr 10.89.40.0/24 drop          # ホスト自身（sweka・DB・S3）へは出さない
+# 中継（入口 → pod）はホストから pod への通信なので、この規則には掛からない
+
+# rootless の podman（pasta）: sweka を動かす利用者の通信から、内部のアドレスへの新しい接続を落とす
+# （sweka 自身が DB・S3 へつなぐ必要があるので、sweka とは別の利用者で podman を動かし、その利用者だけを絞る）
+nft add rule inet sweka out meta skuid sweka-podman ip daddr '{ 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 }' ct state new drop
+```
+
+- 環境の pod どうしは、ネットワークが同じでも、出したポートは `PODMAN_ADDR` にだけあるので、絞ったあとは互いに届きません。

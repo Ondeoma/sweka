@@ -43,7 +43,8 @@ object Main extends IOApp.Simple {
 
   def run: IO[Unit] =
     for {
-      cfg <- Config.load
+      loaded <- Config.load
+      cfg = loaded.copy(api = loaded.api.copy(version = version))
       n <- Database.migrateWithRetry(cfg.db)
       _ <- sbirds.observe.Log.println(s"[sweka] database migrated ($n migration(s) applied); node ${cfg.nodeId}")
       _ <- (for {
@@ -77,13 +78,19 @@ object Main extends IOApp.Simple {
             locks,
             probe(relay, cfg.preview.upstreamHost)
           )
+        cleanup = new EnvCleanup(projects, podman, buckets, cfg.preview, envSvc, envSvc.runtime)
         releaseSvc = new ReleaseService(deployStore, envSvc, activity, buckets, cfg.release, cfg.preview.workDir)
         projectSvc = new ProjectService(projects, activity, cfg.api.publicUrl, releaseSvc.removeProject)
         deploySvc =
           new DeployService(projectSvc, deployStore, releaseSvc, activity, Notifier.stui(outHttp), cfg.api.publicUrl)
         gateway <- Resource.eval(Gateway.create(cfg.preview, cfg.api, projects, users, sess, relay, ws))
-        _ <- Resource.eval(startup(envSvc, cfg))
-        _ <- purgeLoop(users, activity, envSvc, releaseSvc, lock).background
+        hooks <- Resource.eval(HookRoutes.create(projects, envSvc))
+        _ <- Resource.eval(startup(cleanup, cfg))
+        _ <- purgeLoop(users, projects, activity, cleanup, releaseSvc, lock).background
+        // DB に無い pod などの残骸と、使っていないイメージ（起動時にも片付けるので、間隔は長くてよい）
+        _ <- Periodic.run(1.hour, 1.hour, ErrorCode.CleanupFailed)(lock.exclusive("orphans", 50.minutes)(
+          cleanup.removeOrphans(startup = false) *> cleanup.pruneImages
+        ).void).background
         // 承認済みで待っているデプロイを始める（agent の問い合わせでも始める. 取りこぼしの手当て）
         _ <- Periodic.run(30.seconds, 30.seconds, ErrorCode.Unexpected)(lock.exclusive("deploy", 25.seconds)(
           deploySvc.advanceAll
@@ -103,7 +110,7 @@ object Main extends IOApp.Simple {
             new EnvRoutes(projectSvc, envSvc, sess).routes <+>
             new DeployRoutes(projectSvc, envSvc, releaseSvc, deploySvc, sess).routes <+>
             new AgentRoutes(deploySvc, sess).routes <+>
-            new HookRoutes(projects, envSvc).routes <+>
+            hooks.routes <+>
             RumRoutes.routes
         withMcp = rest <+> new McpRoutes(rest, sess).routes
         all <-
@@ -137,7 +144,7 @@ object Main extends IOApp.Simple {
     )
 
   /** 起動したとき: 途中で止まった配布を失敗にし、DB に無い pod などを片付ける（podman が使えなくても起動は続ける）. */
-  private def startup(envs: EnvService, cfg: AppConfig): IO[Unit] =
+  private def startup(envs: EnvCleanup, cfg: AppConfig): IO[Unit] =
     IO.whenA(cfg.oidc.isEmpty)(
       sbirds.observe.Log.println("[sweka] WARNING: OIDC が未設定です。開発用のログイン（DEV_LOGIN）を使います。本番では使わないでください")
     ) *> envs.recoverInterrupted.flatMap(n =>
@@ -158,18 +165,19 @@ object Main extends IOApp.Simple {
   }
 
   /**
-   * 定期処理（1 ノードだけ）: 期限切れのセッション・監査ログ（2 年後）を消し、使われない環境（IDLE_DAYS）と、
-   * DB に無い pod・ボリューム・展開したファイル・バケットを片付ける.
+   * 定期処理（1 ノードだけ）: 期限切れのセッション・入口の短命のトークン・監査ログ（2 年後）を消し、使われない環境（IDLE_DAYS）と、
+   * 古いリリースの配布物を片付ける.
    */
   private def purgeLoop(users: UserStore,
+                        projects: ProjectStore,
                         activity: ActivityStore,
-                        envs: EnvService,
+                        envs: EnvCleanup,
                         releases: ReleaseService,
                         lock: JobLock): IO[Unit] =
     Periodic.run(10.minutes, 10.minutes, ErrorCode.PurgeFailed)(lock.exclusive("purge", 9.minutes)(
-      IO.realTimeInstant.flatMap(users.purgeExpired) *> activity.purgeAudit(730).void *>
+      IO.realTimeInstant.flatMap(now => users.purgeExpired(now) *> projects.purgeExpiredTokens(now)) *>
+        activity.purgeAudit(730).void *>
         envs.purgeIdle.flatMap(n => IO.whenA(n > 0)(sbirds.observe.Log.println(s"[sweka] 使われない環境 $n 個を消しました"))) *>
-        envs.removeOrphans(startup = false).void *>
         releases.purge.flatMap(n => IO.whenA(n > 0)(sbirds.observe.Log.println(s"[sweka] 古いリリース $n 件の配布物を片付けました")))
     ).void)
 

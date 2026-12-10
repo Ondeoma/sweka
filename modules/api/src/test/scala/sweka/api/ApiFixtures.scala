@@ -20,16 +20,25 @@ import java.nio.file.{Files, Path}
 import java.util.UUID
 import scala.concurrent.duration.*
 
-/** podman の偽物: 作った pod・コンテナ・ボリュームを覚える. failApp なら、アプリはすぐ止まる. */
-final class FakePodman(failApp: Boolean = false) extends Podman {
+/**
+ * podman の偽物: 作った pod・コンテナ・ボリュームを覚える. failApp なら、アプリはすぐ止まる.
+ * reach は外向きの通信の確かめの結果（既定はつながらない = 絞ってある）.
+ */
+final class FakePodman(failApp: Boolean = false, var reach: Option[Boolean] = Some(false)) extends Podman {
   val pods = new java.util.concurrent.ConcurrentHashMap[String, Int]()
   val containers = new java.util.concurrent.ConcurrentHashMap[String, ContainerSpec]()
   val removedVolumes = new java.util.concurrent.ConcurrentLinkedQueue[String]()
   val imported = new java.util.concurrent.ConcurrentHashMap[String, Path]()
   val execs = new java.util.concurrent.ConcurrentLinkedQueue[(List[String], Option[String])]()
+  val volumesMade = new java.util.concurrent.ConcurrentHashMap[String, Unit]()
+  val podNetworks = new java.util.concurrent.ConcurrentHashMap[String, String]()
+  val probes = new java.util.concurrent.ConcurrentLinkedQueue[(String, Int)]()
 
   def podExists(pod: String) = IO(pods.containsKey(pod))
-  def createPod(pod: String, addr: String, hostPort: Int, podPort: Int) = IO(pods.put(pod, hostPort)).void
+  def createPod(pod: String, addr: String, hostPort: Int, podPort: Int, network: Option[String]) = IO {
+    pods.put(pod, hostPort)
+    network.foreach(podNetworks.put(pod, _))
+  }.void
   def removePod(pod: String) = IO {
     pods.remove(pod)
     containers.keySet.removeIf(_.startsWith(pod))
@@ -47,10 +56,16 @@ final class FakePodman(failApp: Boolean = false) extends Podman {
       ExecResult(0, if cmd.contains("--csv") then "id,name\n1,a\n2,b\n3,c\n" else "", truncated = false)
     )
   def logs(name: String, lines: Int) = IO.pure(s"started $name")
-  def removeVolume(name: String) = IO { removedVolumes.add(name); imported.remove(name) }.void
+  def removeVolume(name: String) = IO { removedVolumes.add(name); imported.remove(name); volumesMade.remove(name) }.void
+  def ensureVolume(name: String) = IO(volumesMade.put(name, ())).void
   def importVolume(name: String, archive: Path) = IO(imported.put(name, archive)).void
   def pods(prefix: String) = IO(pods.keySet.toArray.toList.map(_.toString).filter(_.startsWith(prefix)))
-  def volumes(prefix: String) = IO(imported.keySet.toArray.toList.map(_.toString).filter(_.startsWith(prefix)))
+  def volumes(prefix: String) = IO(
+    (imported.keySet.toArray.toList ++ volumesMade.keySet.toArray.toList).map(_.toString).filter(_.startsWith(prefix))
+  )
+  def reachable(image: String, network: Option[String], host: String, port: Int) =
+    IO(probes.add((host, port))).as(reach)
+  def pruneImages = IO.unit
 }
 
 /** S3 の偽物（バケットの名前と、オブジェクトの中身を覚える）. */
@@ -117,20 +132,25 @@ trait ApiFixtures extends DbSuite {
   protected def env(xa: doobie.Transactor[IO],
                     failApp: Boolean = false,
                     remote: Boolean = false,
-                    previewKey: Option[(String, String)] = None): IO[TestEnv] = {
+                    previewKey: Option[(String, String)] = Some(("preview-key", "preview-secret")),
+                    shareS3Key: Boolean = false,
+                    reach: Option[Boolean] = Some(false)): IO[TestEnv] = {
     val users = new UserStore(xa); val projects = new ProjectStore(xa); val activity = new ActivityStore(xa)
     val deploys = new DeployStore(xa)
     val sess = new SessionAuth(users, projects, cfg)
-    val podman = new FakePodman(failApp); val buckets = new FakeBuckets; val notifier = new FakeNotifier
+    val podman = new FakePodman(failApp, reach); val buckets = new FakeBuckets; val notifier = new FakeNotifier
     val work = Files.createTempDirectory("sweka-test")
     val pv = PreviewConfig(
       "pv.example.com",
       workDir = work,
       maxEnvs = 100000,
       healthTimeout = 3.seconds,
+      s3 = Some(S3Settings("http://s3", "sweka-key", "sweka-secret")),
       s3PublicEndpoint = Some("http://s3"),
       previewKey = previewKey,
-      remote = remote
+      shareS3Key = shareS3Key,
+      remote = remote,
+      egress = PreviewEgress(probes = List(("10.0.0.5", 5432)))
     )
     for {
       locks <- EnvLocks.create
@@ -151,10 +171,11 @@ trait ApiFixtures extends DbSuite {
       rsvc = new ReleaseService(deploys, esvc, activity, buckets, ReleaseConfig(keep = 2), work)
       psvc = new ProjectService(projects, activity, cfg.publicUrl, rsvc.removeProject)
       dsvc = new DeployService(psvc, deploys, rsvc, activity, notifier, cfg.publicUrl)
+      hooks <- HookRoutes.create(projects, esvc)
       rest = new UserRoutes(users, activity, sbirds.auth.IdpDirectory.none, sess).routes <+>
         new ProjectRoutes(psvc, sess).routes <+>
         new EnvRoutes(psvc, esvc, sess).routes <+> new DeployRoutes(psvc, esvc, rsvc, dsvc, sess).routes <+>
-        new AgentRoutes(dsvc, sess).routes <+> new HookRoutes(projects, esvc).routes <+> gateway.routes
+        new AgentRoutes(dsvc, sess).routes <+> hooks.routes <+> gateway.routes
       main = Guards(rest <+> new McpRoutes(rest, sess).routes, cfg).orNotFound
     } yield TestEnv(main, users, projects, deploys, podman, buckets, notifier, gateway, upstream)
   }
@@ -190,7 +211,11 @@ trait ApiFixtures extends DbSuite {
     run(
       e,
       Request[IO](method, Uri.unsafeFromString(path))
-        .putHeaders("Cookie" -> s"${cfg.cookieName}=$cookie", "Origin" -> cfg.publicUrl, Guards.CsrfHeader -> "1")
+        .putHeaders(
+          "Cookie" -> s"${cfg.sessionCookieName}=$cookie",
+          "Origin" -> cfg.publicUrl,
+          Guards.CsrfHeader -> "1"
+        )
         .pipe(r => body.fold(r)(r.withEntity(_)(using org.http4s.circe.jsonEncoder)))
     )
 
@@ -216,13 +241,23 @@ trait ApiFixtures extends DbSuite {
 
   protected def projectName = s"t${UUID.randomUUID().toString.take(8)}"
 
-  /** プロジェクトを作り、デプロイトークンを発行する（トークンは画面のセッションからだけ発行できるので、ストアで直接作る）. */
+  /**
+   * プロジェクトを作り、デプロイトークンを発行する（トークンは画面のセッションからだけ発行できるので、ストアで直接作る）.
+   * 範囲は、これまでのトークンと同じ preview・release・deploy.
+   */
   protected def setup(e: TestEnv, owner: User): IO[(String, String)] = {
     val p = projectName
     for {
       created <- e.projects.create(p, "ondeoma/test", owner.id).map(_.get)
       (token, prefix) = DeployTokens.generate()
-      _ <- e.projects.createToken(created.id, "ci", prefix, Crypto.sha256(token), owner.id)
+      _ <- e.projects.createToken(
+        created.id,
+        "ci",
+        prefix,
+        Crypto.sha256(token),
+        Some(owner.id),
+        List("preview", "release", "deploy")
+      )
     } yield (p, token)
   }
 }

@@ -16,35 +16,51 @@ import sweka.db.*
 import sweka.shared.Rules
 
 /**
- * Git のサービスの Webhook（POST /api/hooks/git/<プロジェクト>. 前の URL の /api/hooks/spiwakawaka/<プロジェクト> も受ける）.
+ * Git のサービスの Webhook（POST /api/hooks/git/<プロジェクト>）.
  * spiwakawaka・GitHub・Forgejo・Gitea のどれからでもよい. プルリクエストを閉じたら（マージを含む）環境 pr-<番号> を消す.
  * 署名は X-Hub-Signature-256（"sha256=" + HMAC-SHA256(プロジェクトの Webhook の秘密, 本文) の 16 進）.
  * イベントの名前は X-Forgejo-Event・X-Gitea-Event・X-GitHub-Event のどれか.
  * 本文は JSON か、GitHub の既定の形（application/x-www-form-urlencoded の payload に JSON）.
+ * プロジェクトが無い・秘密が無い・署名が違うは、同じ応答（401）にする（ログインなしで、プロジェクトの有無を確かめさせない）.
+ * 同じ配送（X-GitHub-Delivery などの ID）が 2 回届いたら、2 回目は何もしない（delivered に覚える. 1 日・1 万件まで）.
  */
-final class HookRoutes(projects: ProjectStore, envs: EnvService) extends Http4sDsl[IO] {
+final class HookRoutes(projects: ProjectStore, envs: EnvService, delivered: Ref[IO, Map[String, Long]])
+  extends Http4sDsl[IO] {
 
-  val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
-    case req @ POST -> Root / "api" / "hooks" / "git" / name => postHook(req, name)
-    case req @ POST -> Root / "api" / "hooks" / "spiwakawaka" / name => postHook(req, name)
+  val routes: HttpRoutes[IO] = HttpRoutes.of[IO] { case req @ POST -> Root / "api" / "hooks" / "git" / name =>
+    postHook(req, name)
   }
 
   private def postHook(req: Request[IO], name: String): IO[Response[IO]] =
-    projects.find(name).flatMap {
-      case None => Errors.respond(AppError(ErrorCode.ProjectNotFound))
-      case Some(p) =>
-        req.body.compile.to(Array).flatMap { bytes =>
-          p.hookSecret match {
-            case None => Errors.respond(AppError(ErrorCode.HookSecretMissing))
-            case Some(secret) if !HookRoutes.verify(secret, bytes, header(req, "X-Hub-Signature-256")) =>
-              Errors.respond(AppError(ErrorCode.HookSignatureInvalid))
-            case Some(_) =>
+    req.body.compile.to(Array).flatMap { bytes =>
+      projects.find(name).flatMap {
+        case Some(p) if p.hookSecret.exists(HookRoutes.verify(_, bytes, header(req, "X-Hub-Signature-256"))) =>
+          fresh(req).flatMap {
+            case false => Ok(Json.obj("ignored" -> "同じ配送が届いています".asJson))
+            case true =>
               HookRoutes.payload(new String(bytes, "UTF-8"), form(req)) match {
                 case None => Errors.respond(AppError(ErrorCode.RequestBodyInvalid))
                 case Some(j) => handle(p, event(req), j)
               }
           }
-        }
+        case found =>
+          val why = found.fold("プロジェクトがありません")(p => if p.hookSecret.isEmpty then "秘密がありません" else "署名が違います")
+          Errors.respondLogged(ErrorCode.HookSignatureInvalid, s"$name: $why", Some(req))
+      }
+    }
+
+  /** 配送の ID が初めてなら true（ID が無ければいつも true）. */
+  private def fresh(req: Request[IO]): IO[Boolean] =
+    List("X-GitHub-Delivery", "X-Gitea-Delivery", "X-Forgejo-Delivery").flatMap(header(req, _)).headOption
+      .map(_.take(100)) match {
+      case None => IO.pure(true)
+      case Some(id) =>
+        IO.realTime.map(_.toSeconds).flatMap(now =>
+          delivered.modify { m =>
+            val live = if m.size >= 10000 then m.filter(_._2 > now - 86400) else m
+            if live.contains(id) then (live, false) else (live.updated(id, now), true)
+          }
+        )
     }
 
   private def header(req: Request[IO], k: String): Option[String] = req.headers.get(CIString(k)).map(_.head.value)
@@ -82,6 +98,9 @@ final class HookRoutes(projects: ProjectStore, envs: EnvService) extends Http4sD
 }
 
 object HookRoutes {
+
+  def create(projects: ProjectStore, envs: EnvService): IO[HookRoutes] =
+    Ref.of[IO, Map[String, Long]](Map.empty).map(new HookRoutes(projects, envs, _))
 
   /** 署名を確かめる（定数時間で比べる）. */
   def verify(secret: String, body: Array[Byte], signature: Option[String]): Boolean =

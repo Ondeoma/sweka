@@ -30,17 +30,20 @@ enum Pass {
   /** ログインしていない（画面の移動なら sweka 本体のログインへ送る）. */
   case Login
 
-  /** トークンはあるが、この環境には使えない（ほかのプロジェクトのデプロイトークン）. */
+  /** トークンはあるが、この環境には使えない（ほかのプロジェクト・範囲の外のデプロイトークン）. */
   case Forbidden
 }
 
 object Pass {
 
-  /** 通すか: 人（入口の Cookie・APIキー）ならどの環境も、デプロイトークンなら自分のプロジェクトの環境だけ. */
+  /**
+   * 通すか: 人（入口の Cookie・APIキー）ならどの環境も. デプロイトークンなら自分のプロジェクトの環境のうち、
+   * 範囲（preview か、入口だけの gateway）と環境の名前の絞り込みに合うものだけ.
+   */
   def decide(caller: Option[Caller], env: Env): Pass = caller match {
     case None => Login
     case Some(Caller.Person(_)) => Allowed
-    case Some(Caller.Token(t)) => if t.projectId == env.projectId then Allowed else Forbidden
+    case Some(Caller.Token(t)) => if t.projectId == env.projectId && t.canPass(env.name) then Allowed else Forbidden
   }
 }
 
@@ -63,7 +66,9 @@ final class Gateway(cfg: PreviewConfig,
                     sessions: SessionAuth,
                     http: Client[IO],
                     ws: WSClient[IO],
-                    touched: Ref[IO, Map[UUID, Instant]]) {
+                    touched: Ref[IO, Map[UUID, Instant]],
+                    envCache: TtlCache[(String, String), Option[Env]],
+                    sessionCache: TtlCache[String, Option[AuthSession]]) {
 
   private val LoginPath = "/__sweka/login"
   private val CodeTtl = 2.minutes
@@ -119,14 +124,15 @@ final class Gateway(cfg: PreviewConfig,
         }
     }
 
-  private def enc(s: String): String = java.net.URLEncoder.encode(s, "UTF-8")
+  private def enc(s: String): String = RouteSupport.urlEncode(s)
 
   // ---------------------------------------------------------------- 環境のホストの側
 
   private def serve(req: Request[IO], env: String, project: String, wsb: WebSocketBuilder[IO]): IO[Response[IO]] =
     if req.pathInfo.renderString == LoginPath then login(req)
     else
-      projects.envByNames(project, env).flatMap {
+      // 環境・入口のセッションは数秒だけ覚える（画面 1 枚で数十の要求が来るため. 状態の変化は数秒で効く）
+      envCache.get((project, env))(projects.envByNames(project, env)).flatMap {
         case None => Errors.respond(AppError(ErrorCode.GatewayEnvNotFound))
         case Some(e) =>
           caller(req).flatMap((c, byCookie) =>
@@ -153,7 +159,9 @@ final class Gateway(cfg: PreviewConfig,
       case None =>
         // 同じ名前の Cookie が複数あれば（ほかのものが置いた場合）、確かめられたものを使う
         req.cookies.filter(_.name == cfg.gatewayCookieName).map(_.content).distinct.take(3)
-          .collectFirstSomeM(sessions.gatewaySession).map(s => (s.map(Caller.Person(_)), true))
+          .collectFirstSomeM(t => sessionCache.get(t)(sessions.gatewaySession(t))).map(s =>
+            (s.map(Caller.Person(_)), true)
+          )
     }
 
   /**
@@ -221,7 +229,8 @@ final class Gateway(cfg: PreviewConfig,
   private val SetCookie = CIString("Set-Cookie")
 
   /** sweka が使う Cookie の名前（環境のアプリには渡さず、アプリからは置かせない）. */
-  private val ownCookies: Set[String] = Set(cfg.gatewayCookie, cfg.gatewayCookieName, api.cookieName)
+  private val ownCookies: Set[String] =
+    Set(cfg.gatewayCookie, cfg.gatewayCookieName, api.cookieName, api.sessionCookieName, api.loginStateCookieName)
 
   /** 置き換えるヘッダー（入口が付け直す）. */
   private val Replaced: Set[CIString] =
@@ -232,8 +241,11 @@ final class Gateway(cfg: PreviewConfig,
     val kept = req.headers.headers.filterNot(h => Hop(h.name) || drop(h.name) || Replaced(h.name))
     val cookies = req.cookies.filterNot(c => ownCookies(c.name))
     val host = req.headers.get[Host].map(h => h.host + h.port.fold("")(p => s":$p")).getOrElse("")
-    val xff = (req.headers.get(CIString("X-Forwarded-For")).map(_.head.value).toList ++ req.remoteAddr.map(_.toString))
-      .mkString(", ")
+    // 要求の X-Forwarded-For は、信じるプロキシ（TRUSTED_PROXIES）から来たときだけ引き継ぐ（利用者が書いた値を先頭に残さない）
+    val trusted = req.remote.exists(a => api.rateLimit.trustedProxies.exists(_.contains(a.host)))
+    val xff =
+      (req.headers.get(CIString("X-Forwarded-For")).filter(_ => trusted).map(_.head.value).toList ++
+        req.remoteAddr.map(_.toString)).mkString(", ")
     Headers(kept) ++ Headers(
       List[Header.ToRaw]("X-Forwarded-Proto" -> cfg.scheme, "X-Forwarded-Host" -> host) ++
         Option.when(xff.nonEmpty)("X-Forwarded-For" -> xff: Header.ToRaw).toList ++
@@ -312,5 +324,12 @@ object Gateway {
              sessions: SessionAuth,
              http: Client[IO],
              ws: WSClient[IO]): IO[Gateway] =
-    Ref.of[IO, Map[UUID, Instant]](Map.empty).map(new Gateway(cfg, api, projects, users, sessions, http, ws, _))
+    (
+      Ref.of[IO, Map[UUID, Instant]](Map.empty),
+      TtlCache.create[(String, String), Option[Env]](3000),
+      TtlCache
+        .create[String, Option[AuthSession]](10000)
+    ).mapN((touched, envs, gws) =>
+      new Gateway(cfg, api, projects, users, sessions, http, ws, touched, envs, gws)
+    )
 }

@@ -1,0 +1,252 @@
+package sweka.api
+
+import cats.effect.*
+import cats.syntax.all.*
+import sweka.core.*
+
+import java.nio.file.{Files, Path}
+import java.nio.file.attribute.PosixFilePermissions
+import java.util.UUID
+import scala.concurrent.duration.*
+
+/**
+ * 環境の pod の組み立て: pod・PostgreSQL・中継・アプリのコンテナを作り直し、health を待つ. 版のファイル・ボリュームの片付けも.
+ * probe は <PODMAN_ADDR>:<ポート><パス> に GET して HTTP の状態を返す（つながらなければ None）.
+ */
+final class EnvRuntime(podman: Podman, buckets: Buckets, cfg: PreviewConfig, probe: (Int, String) => IO[Option[Int]]) {
+
+  val envsDir: Path = cfg.workDir.resolve("envs")
+  val uploadsDir: Path = cfg.workDir.resolve("uploads")
+
+  /** 環境の版のディレクトリ（WORK_DIR/envs/<ID>/<版>）. */
+  def versionDir(id: UUID, version: String): Path = envsDir.resolve(id.toString).resolve(version)
+
+  /** アプリに渡す環境変数（deploy.yml の env と、sweka が渡すもの）. */
+  def appEnv(p: Project, env: Env, spec: DeploySpec): Either[String, Map[String, String]] = {
+    val url = cfg.url(env.name, p.name)
+    DeploySpec.appEnv(spec, Map("public_url" -> url, "random" -> env.secret, "env" -> env.name)).map { m =>
+      m ++ Map("PUBLIC_URL" -> url, "HTTP_PORT" -> spec.port.toString, "DEPLOY_ENV" -> DeploySpec.PreviewEnv) ++
+        Option.when(spec.static)("STATIC_DIR" -> "/app/static") ++
+        (if spec.preview.postgres then
+           Map(
+             "DATABASE_URL" -> s"jdbc:postgresql://localhost:${DeploySpec.PostgresPort}/${EnvNames.PgUser}",
+             "DATABASE_USER" -> EnvNames.PgUser,
+             "DATABASE_PASSWORD" -> EnvNames.pgPassword(env.secret)
+           )
+         else Map.empty) ++
+        (if spec.preview.s3 then
+           // 環境用の鍵（バケットのポリシーで、このバケットだけを許す）. sweka の鍵は PREVIEW_S3_SHARE_KEY=true のときだけ
+           cfg.appS3Key.fold(Map.empty[String, String])((a, k) =>
+             Map(
+               "S3_ENDPOINT" -> cfg.s3PublicEndpoint.getOrElse(""),
+               "S3_BUCKET" -> EnvNames.bucket(env.id),
+               "S3_ACCESS_KEY" -> a,
+               "S3_SECRET_KEY" -> k
+             )
+           )
+         else Map.empty)
+    }
+  }
+
+  /** 配布物を受け付けられるか（S3 の設定）. Left は利用者に見せる理由. */
+  def acceptable(spec: DeploySpec): Either[String, Unit] =
+    if spec.preview.s3 && !buckets.configured then
+      Left("deploy.yml に preview.s3: true がありますが、sweka に S3 が設定されていません")
+    else if spec.preview.s3 && cfg.appS3Key.isEmpty then Left(ErrorCode.PreviewS3KeyMissing.message)
+    else if spec.image.exists(i => !DeploySpec.imageAllowed(i, cfg.appImage :: cfg.appImages)) then
+      Left(
+        s"${ErrorCode.DeploySpecInvalid.message}: image に ${spec.image.getOrElse("")} は使えません" +
+          s"（使えるのは ${(cfg.appImage :: cfg.appImages).mkString("・")}. sweka の APP_IMAGES で足せます）"
+      )
+    else Right(())
+
+  /** 資源の上限（どのコンテナにも付ける. メモリは別に指定する）. */
+  private def limits(pids: Int): List[String] =
+    List("--pids-limit", pids.toString) ++ Option.when(cfg.cpus > 0)(List("--cpus", cfg.cpus.toString)).toList.flatten
+
+  /** 配布したコードを動かすコンテナ（root でなく、書き込みは tmpfs だけ. 権限はすべて落とす）. */
+  private val confined: List[String] =
+    List("--cap-drop", "all", "--security-opt", "no-new-privileges", "--read-only") ++
+      cfg.appUser.toList.flatMap(u => List("--user", u))
+
+  /** pod を用意してアプリを入れ替え、health を待つ. Left は利用者に見せる理由. */
+  def start(p: Project, env: Env, spec: DeploySpec, dir: Path, version: String, reset: Boolean)
+    : IO[Either[String, Unit]] =
+    (acceptable(spec), appEnv(p, env, spec).left.map(m => s"${ErrorCode.DeploySpecInvalid.message}: $m")).tupled match {
+      case Left(m) => IO.pure(Left(m))
+      case Right((_, vars)) =>
+        val pod = EnvNames.pod(env.id)
+        val envDir = envsDir.resolve(env.id.toString)
+        for {
+          _ <- IO.whenA(reset)(podman.removePod(pod) *> podman.removeVolume(EnvNames.pgVolume(env.id)) *>
+            IO.whenA(buckets.configured)(buckets.delete(EnvNames.bucket(env.id))))
+          exists <- podman.podExists(pod)
+          _ <- IO.unlessA(exists)(podman.createPod(
+            pod,
+            cfg.upstreamHost,
+            env.hostPort,
+            DeploySpec.RelayPort,
+            cfg.egress.network
+          ))
+          _ <- podman.removeContainer(EnvNames.app(env.id)) *> podman.removeContainer(EnvNames.relay(env.id))
+          pg <-
+            if spec.preview.postgres then startPostgres(env)
+            else
+              podman.removeContainer(EnvNames.pg(env.id)) *>
+                podman.removeVolume(EnvNames.pgVolume(env.id)).as(Right(()))
+          r <- pg match {
+            case Left(m) => IO.pure(Left(m))
+            case Right(_) =>
+              for {
+                _ <- IO.whenA(spec.preview.s3)(buckets.ensure(EnvNames.bucket(env.id)) *>
+                  cfg.previewKey.traverse_(k => buckets.allow(EnvNames.bucket(env.id), k._1)))
+                file <- writeEnvFile(envDir.resolve("app.env"), vars)
+                app <- appMount(env, dir, version)
+                // 入口からの中継: pod の RelayPort で受けて、アプリのポート（127.0.0.1 でも）へつなぐ
+                // （開発用のログインのアプリは 127.0.0.1 だけで待ち受け、pod の外に出したポートから直接は届かないため）
+                _ <- podman.run(ContainerSpec(
+                  EnvNames.relay(env.id),
+                  pod,
+                  cfg.relayImage,
+                  List(
+                    "tcpsvd",
+                    "-c",
+                    "200",
+                    "0.0.0.0",
+                    DeploySpec.RelayPort.toString,
+                    "nc",
+                    "127.0.0.1",
+                    spec.port.toString
+                  ),
+                  memoryMb = Some(32),
+                  extra = limits(512) ++ confined
+                ))
+                _ <- podman.run(ContainerSpec(
+                  EnvNames.app(env.id),
+                  pod,
+                  spec.image.getOrElse(cfg.appImage),
+                  EnvRuntime.command(spec),
+                  envFile = Some(file),
+                  mounts = List(s"$app:/app:ro"),
+                  memoryMb = Some(spec.memory),
+                  extra = List("--workdir", "/app") ++ limits(1024) ++ confined
+                ))
+                h <- waitHealthy(env, spec)
+              } yield h
+          }
+        } yield r
+    }
+
+  /**
+   * アプリに読み込み専用で載せる配布物（-v の左側）. 手元の podman なら展開したディレクトリ.
+   * ほかの機械の podman（PODMAN_REMOTE）ならディレクトリを渡せないので、確かめた中身を固め直して版ごとのボリュームに入れる.
+   */
+  private def appMount(env: Env, dir: Path, version: String): IO[String] =
+    if !cfg.remote then IO.pure(dir.toString)
+    else {
+      val vol = EnvNames.distVolume(env.id, version)
+      Resource.make(IO.blocking(Archive.tempFile(uploadsDir, "pack-", ".tar.gz")))(f =>
+        IO.blocking(Files.deleteIfExists(f)).void
+      ).use(f => IO.blocking(Archive.pack(dir, f)) *> podman.removeVolume(vol) *> podman.importVolume(vol, f)).as(vol)
+    }
+
+  /** PostgreSQL を（動いていなければ）起こし、TCP で受け付けるまで待つ. 読み取り専用のロールも用意する. */
+  private def startPostgres(env: Env): IO[Either[String, Unit]] = {
+    val name = EnvNames.pg(env.id)
+    val pass = EnvNames.pgPassword(env.secret)
+    def ready: IO[Boolean] =
+      podman.exec(name, List("pg_isready", "-q", "-h", "127.0.0.1", "-U", EnvNames.PgUser), timeout = 10.seconds)
+        .map(_.code == 0)
+    def waitReady(left: Int): IO[Boolean] =
+      ready.flatMap(ok => if ok || left <= 0 then IO.pure(ok) else IO.sleep(1.second) *> waitReady(left - 1))
+    for {
+      running <- podman.isRunning(name)
+      _ <- IO.unlessA(running)(
+        podman.removeContainer(name) *> podman.ensureVolume(EnvNames.pgVolume(env.id)) *>
+          writeEnvFile(
+            envsDir.resolve(env.id.toString).resolve("pg.env"),
+            Map("POSTGRES_USER" -> EnvNames.PgUser, "POSTGRES_PASSWORD" -> pass, "POSTGRES_DB" -> EnvNames.PgUser)
+          ).flatMap(f =>
+            podman.run(ContainerSpec(
+              name,
+              EnvNames.pod(env.id),
+              cfg.pgImage,
+              List("postgres", "-c", "shared_buffers=32MB", "-c", "max_connections=40"),
+              envFile = Some(f),
+              mounts = List(s"${EnvNames.pgVolume(env.id)}:/var/lib/postgresql/data"),
+              memoryMb = Some(256),
+              extra = limits(256)
+            ))
+          )
+      )
+      ok <- waitReady(90)
+      r <-
+        if !ok then podman.logs(name, 20).map(l => Left(s"PostgreSQL が起動しませんでした: ${l.takeRight(800)}"))
+        else
+          podman.exec(
+            name,
+            List("psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", EnvNames.PgUser, "-d", EnvNames.PgUser),
+            stdin = Some(EnvSql.readOnlyRole)
+          ).map(x =>
+            if x.code == 0 then Right(()) else Left(s"PostgreSQL の読み取り専用のロールを作れませんでした: ${x.out.take(500)}")
+          )
+    } yield r
+  }
+
+  /** 環境変数のファイル（本人だけが読める. 値をコマンドラインに出さないため）. */
+  private def writeEnvFile(f: Path, vars: Map[String, String]): IO[Path] = IO.blocking {
+    Files.createDirectories(f.getParent)
+    Files.deleteIfExists(f)
+    Files.createFile(f, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
+    Files.writeString(f, vars.toList.sortBy(_._1).map((k, v) => s"$k=$v").mkString("", "\n", "\n"))
+    f
+  }
+
+  /** health が 2xx・3xx を返すまで待つ. アプリが止まったら、すぐに失敗にする. */
+  private def waitHealthy(env: Env, spec: DeploySpec): IO[Either[String, Unit]] = {
+    val deadline = cfg.healthTimeout.toSeconds.toInt
+    def loop(i: Int): IO[Either[String, Unit]] =
+      probe(env.hostPort, spec.health).flatMap {
+        case Some(s) if s >= 200 && s < 400 => IO.pure(Right(()))
+        case last =>
+          podman.isRunning(EnvNames.app(env.id)).flatMap { running =>
+            if !running then IO.pure(Left("アプリが止まりました（ログを見てください）"))
+            else if i >= deadline then
+              IO.pure(Left(s"${deadline} 秒待っても ${spec.health} が通りませんでした${last.fold("")(s => s"（HTTP $s）")}"))
+            else IO.sleep(1.second) *> loop(i + 1)
+          }
+      }
+    IO.sleep(1.second) *> loop(1)
+  }
+
+  /**
+   * 版（展開したディレクトリ・配布物・ほかの機械の podman なら版のボリューム）を消す. keep の版だけを残す（None ならすべて消す）.
+   * only を指定すると、その版だけを消す（失敗した配布の後片付け）.
+   */
+  def removeVersions(id: UUID, keep: Option[String], only: Option[String] = None): IO[Unit] = {
+    def target(version: String) = only.forall(_ == version) && !keep.contains(version)
+    IO.blocking(Archive.children(envsDir.resolve(id.toString)).filter { p =>
+      val n = p.getFileName.toString
+      if Files.isDirectory(p) then target(n) else n.endsWith(".tar.gz") && target(n.stripSuffix(".tar.gz"))
+    }).flatMap(_.traverse_(p => IO.blocking(Archive.removeTree(p)))) *>
+      IO.whenA(cfg.remote)(podman.volumes(EnvNames.distVolumePrefix(id)).flatMap(
+        _.filter(v => target(v.stripPrefix(EnvNames.distVolumePrefix(id)))).traverse_(podman.removeVolume)
+      ))
+  }
+
+  /** 環境の pod・ボリューム・バケット・展開したファイルを消す（DB の行は呼び出し元が消す）. */
+  def destroy(id: UUID): IO[Unit] =
+    podman.removePod(EnvNames.pod(id)) *> podman.removeVolume(EnvNames.pgVolume(id)) *>
+      podman.volumes(EnvNames.distVolumePrefix(id)).flatMap(_.traverse_(podman.removeVolume)) *>
+      IO.whenA(buckets.configured)(buckets.delete(EnvNames.bucket(id))) *>
+      IO.blocking(Archive.removeTree(envsDir.resolve(id.toString)))
+}
+
+object EnvRuntime {
+
+  /** アプリのコンテナで動かすコマンド（main なら java で、command ならそのまま. どちらもシェルを通さない）. */
+  def command(spec: DeploySpec): List[String] =
+    if spec.jvm then
+      List("java", "-XX:MaxRAMPercentage=60", "--sun-misc-unsafe-memory-access=allow", "-cp", "/app/lib/*", spec.main)
+    else spec.command
+}

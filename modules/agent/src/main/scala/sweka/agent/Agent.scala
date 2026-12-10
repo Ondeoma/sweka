@@ -7,7 +7,6 @@ import java.nio.file.{Files, Path, StandardCopyOption}
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import scala.concurrent.duration.*
-import scala.jdk.CollectionConverters.*
 import scala.util.control.NonFatal
 
 /** 入れ替えたあとに動かすコマンド（RESTART_CMD）. Left は失敗の理由. env はコマンドに渡す環境変数. */
@@ -175,10 +174,7 @@ final class Agent(cfg: AgentConfig, client: SwekaClient, restarter: Restarter, h
   /** 古い版を消す（新しい順に KEEP_RELEASES 個と、今の版を残す）. 取り出しの途中で残ったものも消す. */
   def prune(): Unit =
     if Files.isDirectory(releasesDir) then {
-      val s = Files.list(releasesDir)
-      val all =
-        try s.iterator().asScala.toList
-        finally s.close()
+      val all = Archive.children(releasesDir)
       val (partial, dirs) = all.partition(_.getFileName.toString.startsWith("."))
       partial.foreach(Archive.removeTree)
       val cur = current

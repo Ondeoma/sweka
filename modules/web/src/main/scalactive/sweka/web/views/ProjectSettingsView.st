@@ -17,6 +17,11 @@ case class State(project: RV[Option[ProjectDto]] = RV(None),
                  saveAdmins: ActionState = useAction(),
                  tokens: RV[List[DeployTokenDto]] = RV(Nil),
                  tokenName: RV[String] = RV(""),
+                 tokenPreview: RV[Boolean] = RV(true),
+                 tokenRelease: RV[Boolean] = RV(false),
+                 tokenDeploy: RV[Boolean] = RV(false),
+                 tokenTargets: RV[String] = RV(""),
+                 tokenPrefix: RV[String] = RV("pr-"),
                  createToken: ActionState = useAction(),
                  created: RV[Option[String]] = RV(None),
                  hook: RV[Option[HookSecretDto]] = RV(None),
@@ -69,10 +74,30 @@ def saveAdmins(s: State, props: Props): Unit =
 
 // ---------------------------------------------------------------- デプロイトークン
 
-def createToken(s: State, props: Props): Unit =
-  s.createToken.run(Api.createToken(props.name, s.tokenName.v.trim)).foreach { r =>
+/** 選んだ範囲（deploy は配置先を空白・カンマで区切って絞る. 空ならすべての配置先）. */
+def tokenScopes(s: State): List[String] = {
+  val targets = s.tokenTargets.v.split("[,\\s]+").map(_.trim).filter(_.nonEmpty).toList
+  (if (s.tokenPreview.v) List("preview") else Nil) ++
+    (if (s.tokenRelease.v) List("release") else Nil) ++
+    (if (!s.tokenDeploy.v) Nil else if (targets.isEmpty) List("deploy") else targets.map(t => s"deploy:$t"))
+}
+
+def createToken(s: State, props: Props): Unit = {
+  val req = CreateDeployTokenReq(s.tokenName.v.trim, Some(tokenScopes(s)), Some(s.tokenPrefix.v.trim).filter(_.nonEmpty))
+  s.createToken.run(Api.createToken(props.name, req)).foreach { r =>
     s.created := Some(r.token); s.tokenName := ""; loadTokens(s, props); loadAudit(s, props)
   }
+}
+
+/** 範囲の表示. */
+def scopeLabel(t: DeployTokenDto): String =
+  t.scopes.map {
+    case "preview" => "プレビュー"
+    case "release" => "リリース"
+    case "deploy" => "デプロイ（すべて）"
+    case d if d.startsWith("deploy:") => s"デプロイ（${d.drop(7)}）"
+    case x => x
+  }.mkString("・") + t.envPrefix.fold("")(p => s"（環境 $p…）")
 
 def revoke(s: State, props: Props, t: DeployTokenDto): Unit =
   Dialog.confirm(s"デプロイトークン「${t.name}」を失効させますか？このトークンを使っている CI は配布できなくなります。", "失効させる") {
@@ -83,7 +108,7 @@ def onceRows(s: State, props: Props) = s.created.mapC(_.fold(List.empty[(String,
   List(
     "デプロイトークン" -> t,
     "リポジトリの直下で配布する（tools/preview.sh）" -> s"SWEKA_URL=$origin SWEKA_TOKEN=$t SWEKA_PROJECT=${props.name} preview.sh",
-    "環境を開く（smoke など）" -> s"curl -fsS -H \"X-Sweka-Token: $t\" <環境の URL>/healthz"
+    "環境を開く（手元から. CI の smoke には preview.sh --smoke が入口だけの短命のトークンを渡す）" -> s"curl -fsS -H \"X-Sweka-Token: $t\" <環境の URL>/healthz"
   )
 })
 
@@ -161,24 +186,35 @@ def deleteProject(s: State, props: Props): Unit =
 
     <section v-if="manage(s)" class="panel">
       <h2>デプロイトークン</h2>
-      <p class="muted small">CI から配布する・環境を消す・環境を開く（<code>X-Sweka-Token</code>）ためのトークンです（<code>Authorization: Bearer &lt;トークン&gt;</code>）。このプロジェクトのことだけができます。</p>
-      <form class="row" @submit.prevent="createToken(s, props)">
-        <input type="text" v-model="s.tokenName" placeholder="用途（例: spiwakawaka の CI）" maxlength="100" class="grow" aria-label="トークンの用途">
-        <button type="submit" class="primary" :disabled="s.tokenName.v.trim.isEmpty || s.createToken.busy.v">発行</button>
+      <p class="muted small">CI から配布する・環境を消す・環境を開く（<code>X-Sweka-Token</code>）・リリースを作る・デプロイを依頼するためのトークンです（<code>Authorization: Bearer &lt;トークン&gt;</code>）。このプロジェクトの、選んだ範囲のことだけができます。
+        プルリクエストの CI には「プレビュー」だけ（環境の名前の頭を <code>pr-</code> に絞ったもの）を置き、リリース・デプロイの範囲のトークンは main の CI だけに置いてください。fork からのプルリクエストには、どのトークンも渡さないでください。</p>
+      <form class="token-form" @submit.prevent="createToken(s, props)">
+        <div class="row">
+          <input type="text" v-model="s.tokenName" placeholder="用途（例: プルリクエストの CI）" maxlength="100" class="grow" aria-label="トークンの用途">
+          <button type="submit" class="primary" :disabled="s.tokenName.v.trim.isEmpty || tokenScopes(s).isEmpty || s.createToken.busy.v">発行</button>
+        </div>
+        <div class="row small scopes">
+          <label><input type="checkbox" v-model="s.tokenPreview"> プレビュー（環境の配布・削除・入口）</label>
+          <label><input type="checkbox" v-model="s.tokenRelease"> リリースを作る</label>
+          <label><input type="checkbox" v-model="s.tokenDeploy"> デプロイを依頼・取り消す</label>
+          <input v-if="s.tokenDeploy" type="text" v-model="s.tokenTargets" placeholder="配置先（空ならすべて。例: staging）" aria-label="デプロイできる配置先">
+        </div>
+        <label class="row small">環境の名前の頭 <input type="text" v-model="s.tokenPrefix" placeholder="空ならすべての環境" maxlength="29" aria-label="扱える環境の名前の頭"></label>
       </form>
       <p v-if="s.createToken.failed" class="error">{{ s.createToken.errorMessage }}</p>
       <OnceBox v-if="s.created.mapC(_.isDefined)" message="デプロイトークンを発行しました。" :rows="onceRows(s, props).v" note="CI のシークレット（SWEKA_TOKEN）に入れてください。" :onClose="_ => s.created := None" />
       <div class="table-wrap tokens">
         <table class="list">
-          <thead><tr><th>用途</th><th class="hide-sp">トークン</th><th>最終使用</th><th></th></tr></thead>
+          <thead><tr><th>用途</th><th>範囲</th><th class="hide-sp">トークン</th><th>最終使用</th><th></th></tr></thead>
           <tbody>
             <tr v-for="t in s.tokens" :key="t.id">
               <td>{{ t.name }}<div class="muted small">{{ t.createdBy.map(_.name).getOrElse("") }} ・ {{ Fmt.ago(t.createdAt) }}</div></td>
+              <td class="small">{{ scopeLabel(t) }}</td>
               <td class="hide-sp"><code>{{ t.prefix }}…</code></td>
               <td class="small nowrap">{{ t.lastUsedAt.map(Fmt.ago).getOrElse("未使用") }}</td>
               <td class="actions"><button class="danger small" @click="revoke(s, props, t)">失効</button></td>
             </tr>
-            <tr v-if="s.tokens.mapC(_.isEmpty)"><td colspan="4" class="muted">発行済みのデプロイトークンはありません</td></tr>
+            <tr v-if="s.tokens.mapC(_.isEmpty)"><td colspan="5" class="muted">発行済みのデプロイトークンはありません</td></tr>
           </tbody>
         </table>
       </div>
@@ -215,6 +251,8 @@ def deleteProject(s: State, props: Props): Unit =
 .add { margin-top: .6rem; display: flex; flex-direction: column; gap: .6rem; }
 .add p { margin: 0; }
 .tokens { margin-top: 1rem; }
+.token-form { display: flex; flex-direction: column; gap: .5rem; }
+.scopes { flex-wrap: wrap; gap: .8rem; }
 .actions { text-align: right; }
 .warn { color: var(--warn); }
 .danger-zone { border-color: var(--danger); }

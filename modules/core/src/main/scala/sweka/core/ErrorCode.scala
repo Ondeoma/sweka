@@ -27,6 +27,9 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case BodyTooLarge extends ErrorCode("SWEKA-1021", 413, "本文が大きすぎます")
   case PageNotFound extends ErrorCode("SWEKA-1023", 404, "ページが見つかりません")
   case TokenNotAllowed extends ErrorCode("SWEKA-1024", 403, "デプロイトークンでは使えない操作です")
+  case TokenScopeMissing extends ErrorCode("SWEKA-1025", 403, "このデプロイトークンには、この操作の範囲（スコープ）がありません")
+  case ReauthRequired
+    extends ErrorCode("SWEKA-1026", 403, "安全のため、ログインし直してから（ログインして15分以内に）この操作をしてください")
   case ProjectNotFound extends ErrorCode("SWEKA-2001", 404, "プロジェクトが見つかりません")
   case ProjectNameInvalid
     extends ErrorCode("SWEKA-2002", 400, "プロジェクトの名前は、英小文字・数字・ハイフンで30文字までにしてください（先頭は英小文字。-- は使えません）")
@@ -39,9 +42,14 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case AdminNeeded extends ErrorCode("SWEKA-2009", 400, "プロジェクトの管理者を1人以上残してください")
   case DeployTokenNotFound extends ErrorCode("SWEKA-2010", 404, "デプロイトークンが見つかりません")
   case DeployTokenTooMany extends ErrorCode("SWEKA-2011", 400, "デプロイトークンは1つのプロジェクトに50件までです")
-  case HookSecretMissing extends ErrorCode("SWEKA-2012", 403, "このプロジェクトには Webhook の秘密が設定されていません")
   case HookSignatureInvalid extends ErrorCode("SWEKA-2013", 401, "Webhook の署名が正しくありません")
   case HookRepoMismatch extends ErrorCode("SWEKA-2014", 400, "Webhook のリポジトリが、プロジェクトのリポジトリと違います")
+  case DeployTokenScopeInvalid extends ErrorCode(
+      "SWEKA-2015",
+      400,
+      "デプロイトークンの範囲は preview・release・deploy・deploy:<配置先> から選んでください（環境の名前の頭は英小文字・数字・ハイフンで29文字まで）"
+    )
+  case AdminsTooMany extends ErrorCode("SWEKA-2016", 400, "プロジェクトの管理者は100人までにしてください")
   case EnvNotFound extends ErrorCode("SWEKA-3001", 404, "環境が見つかりません")
   case EnvNameInvalid
     extends ErrorCode("SWEKA-3002", 400, "環境の名前は、英小文字・数字・ハイフンで30文字までにしてください（先頭と末尾は英小文字か数字。-- は使えません）")
@@ -54,6 +62,17 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case EnvSqlUnavailable extends ErrorCode("SWEKA-3009", 409, "この環境には DB がないか、まだ動いていません")
   case EnvSqlInvalid extends ErrorCode("SWEKA-3010", 400, "SQL を指定してください（10000文字まで）")
   case EnvSqlFailed extends ErrorCode("SWEKA-3011", 400, "SQL を実行できませんでした")
+  case EnvProjectLimit extends ErrorCode("SWEKA-3012", 409, "このプロジェクトで同時に置ける環境の数の上限に達しています。使っていない環境を消してください")
+  case PreviewEgressOpen extends ErrorCode(
+      "SWEKA-3013",
+      503,
+      "環境のアプリから内部のアドレスへ届く状態のため、配布を止めています（sweka の管理者が外向きの通信を絞るまで待ってください）"
+    )
+  case PreviewS3KeyMissing extends ErrorCode(
+      "SWEKA-3014",
+      409,
+      "環境用の S3 の鍵（PREVIEW_S3_ACCESS_KEY）が sweka に設定されていないため、preview.s3: true の配布は受け付けません"
+    )
   case GatewayNotLoggedIn extends ErrorCode("SWEKA-4001", 401, "この環境を開くには、ログインするか X-Sweka-Token を付けてください")
   case GatewayForbidden extends ErrorCode("SWEKA-4002", 403, "このトークンでは、この環境を開けません")
   case GatewayEnvNotFound extends ErrorCode("SWEKA-4003", 404, "環境が見つかりません")
@@ -96,7 +115,6 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case DeployFailed extends ErrorCode("SWEKA-9003", 500, "環境を作れませんでした")
   case CleanupFailed extends ErrorCode("SWEKA-9004", 500, "環境の後始末に失敗しました")
   case PodmanFailed extends ErrorCode("SWEKA-9005", 500, "podman の操作に失敗しました")
-  case BucketFailed extends ErrorCode("SWEKA-9006", 500, "S3 のバケットの操作に失敗しました")
   case HealthCheckFailed extends ErrorCode("SWEKA-9007", 503, "ヘルスチェックで DB に接続できませんでした")
   case NotifyFailed extends ErrorCode("SWEKA-9008", 500, "stui への通知に失敗しました")
   case ReleaseStoreFailed extends ErrorCode("SWEKA-9009", 500, "リリースの配布物の保存・片付けに失敗しました")

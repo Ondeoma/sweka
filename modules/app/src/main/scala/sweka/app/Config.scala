@@ -17,7 +17,7 @@ object Config {
     opt(name).toList.flatMap(_.split(',').map(_.trim).filter(_.nonEmpty))
 
   /** 環境（プレビュー）の設定. 開発（DEV_LOGIN）は PREVIEW_DOMAIN=localhost・http で、URL に HTTP_PORT を付ける. */
-  private def previewConfig(devLogin: Boolean): Either[String, PreviewConfig] =
+  private def previewConfig(devLogin: Boolean, dbUrl: String): Either[String, PreviewConfig] =
     for {
       domain <- opt("PREVIEW_DOMAIN").map(_.trim.toLowerCase.stripPrefix(".")).filter(_.nonEmpty)
         .toRight("PREVIEW_DOMAIN（環境のホスト名の親. 例: pv.example.com。開発は localhost）を設定してください")
@@ -43,6 +43,22 @@ object Config {
         if u.getPort > 0 then u.getPort else if u.getScheme == "https" then 443 else 80
       )
       d = PreviewConfig(domain)
+      upstream = opt("PODMAN_ADDR").getOrElse(d.upstreamHost)
+      // 環境の出口（20000〜29999）は認証なしでアプリにつながるので、この機械の中（127.0.0.1）にだけ出す.
+      // ほかの機械の podman で内側のアドレスに出すときは、その網に入れるのが sweka だけだと確かめてから PODMAN_ADDR_EXPOSED=true にする
+      _ <- Either.cond(
+        loopback(upstream) || enabled("PODMAN_ADDR_EXPOSED"),
+        (),
+        s"PODMAN_ADDR=$upstream は 127.0.0.1 ではありません。環境の出口が入口を通らずに開くので、SSH・WireGuard の転送で 127.0.0.1 に出すか、" +
+          "その網に入れるのが sweka だけなら PODMAN_ADDR_EXPOSED=true にしてください"
+      )
+      egress = opt("PREVIEW_EGRESS").map(_.trim.toLowerCase).getOrElse("restricted")
+      _ <- Either.cond(Set("restricted", "open")(egress), (), "PREVIEW_EGRESS は restricted か open にしてください")
+      probes <- opt("PREVIEW_EGRESS_PROBE").fold(Right(dbProbe(dbUrl).toList))(hostPorts)
+      appUser = opt("PREVIEW_APP_USER").getOrElse("65534:65534").trim
+      cpus <- opt("PREVIEW_CPUS").fold(Right(d.cpus))(v =>
+        v.toDoubleOption.filter(_ >= 0).toRight(s"PREVIEW_CPUS は 0 以上の数にしてください（0 なら上限なし）: $v")
+      )
     } yield PreviewConfig(
       domain = domain,
       scheme = scheme,
@@ -53,17 +69,45 @@ object Config {
       relayImage = opt("RELAY_IMAGE").getOrElse(d.relayImage),
       appImages = opt("APP_IMAGES").map(_.split(",").map(_.trim).filter(_.nonEmpty).toList).getOrElse(d.appImages),
       maxEnvs = int("MAX_ENVS").getOrElse(d.maxEnvs),
+      maxEnvsPerProject = int("MAX_ENVS_PER_PROJECT").getOrElse(d.maxEnvsPerProject),
       idleDays = int("IDLE_DAYS").getOrElse(d.idleDays),
       maxDistMb = int("MAX_DIST_MB").getOrElse(d.maxDistMb),
       healthTimeout = int("HEALTH_TIMEOUT").map(_.seconds).getOrElse(d.healthTimeout),
       s3 = s3,
       s3PublicEndpoint =
         opt("S3_PUBLIC_ENDPOINT").orElse(s3Port.map(p => s"http://host.containers.internal:$p")),
-      // 環境のアプリに渡す S3 の鍵（無ければ sweka の鍵を渡す. sweka のバケット〈リリース〉にも届くので、分けるのを勧める）
+      // 環境のアプリに渡す S3 の鍵. 無ければ preview.s3 の配布を断る（sweka の鍵はリリースのバケットにも届くので、
+      // 開発用のログインで PREVIEW_S3_SHARE_KEY=true にしたときだけ渡す）
       previewKey = (opt("PREVIEW_S3_ACCESS_KEY"), opt("PREVIEW_S3_SECRET_KEY")).tupled,
+      shareS3Key = devLogin && enabled("PREVIEW_S3_SHARE_KEY"),
       remote = enabled("PODMAN_REMOTE"),
-      upstreamHost = opt("PODMAN_ADDR").getOrElse(d.upstreamHost)
+      upstreamHost = upstream,
+      egress = PreviewEgress(opt("PREVIEW_NETWORK").map(_.trim).filter(_.nonEmpty), egress == "open", probes),
+      cpus = cpus,
+      appUser = Option(appUser).filter(u => u.nonEmpty && u != "image")
     )
+
+  private def loopback(host: String): Boolean =
+    Set("127.0.0.1", "localhost", "::1", "[::1]")(host.trim.toLowerCase) || host.trim.startsWith("127.")
+
+  /** 外向きの通信を確かめる宛先の既定: sweka の DB（環境から届いてはいけないものの代表. この機械なら、環境から見たこの機械）. */
+  private def dbProbe(dbUrl: String): Option[(String, Int)] =
+    scala.util.Try(java.net.URI.create(dbUrl.stripPrefix("jdbc:"))).toOption.flatMap(u =>
+      Option(u.getHost).map(h =>
+        (if loopback(h) then "host.containers.internal" else h, if u.getPort > 0 then u.getPort else 5432)
+      )
+    )
+
+  /** host:port のカンマ区切り. */
+  private def hostPorts(v: String): Either[String, List[(String, Int)]] =
+    v.split(',').map(_.trim).filter(_.nonEmpty).toList.traverse { hp =>
+      hp.lastIndexOf(':') match {
+        case i if i > 0 && "^[A-Za-z0-9.-]+$".r.matches(hp.take(i)) =>
+          hp.drop(i + 1).toIntOption.filter(p => p > 0 && p < 65536).map((hp.take(i), _))
+            .toRight(s"PREVIEW_EGRESS_PROBE のポートが正しくありません: $hp")
+        case _ => Left(s"PREVIEW_EGRESS_PROBE は host:port のカンマ区切りにしてください: $hp")
+      }
+    }
 
   def load: IO[AppConfig] = IO.fromEither(
     (for {
@@ -88,7 +132,7 @@ object Config {
         case (None, None, None) if devLogin => Right(None)
         case _ => Left("OIDC_ISSUER・OIDC_CLIENT_ID・OIDC_CLIENT_SECRET を設定してください（開発中は DEV_LOGIN=true で省略できます）")
       }
-      preview <- previewConfig(devLogin)
+      preview <- previewConfig(devLogin, dbUrl)
       bucket = opt("RELEASE_BUCKET").getOrElse(ReleaseConfig().bucket)
       _ <- Either.cond(
         "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$".r.matches(bucket),

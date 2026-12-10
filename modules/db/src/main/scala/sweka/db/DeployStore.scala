@@ -153,6 +153,13 @@ final class DeployStore(xa: Transactor[IO]) extends TxStore(xa) {
   def targetById(id: UUID): IO[Option[Target]] =
     tx((fr"select" ++ targetCols ++ fr"from deploy_target t where t.id = $id").query[Target].option)
 
+  /** ID の配置先（まとめて読む）. */
+  def targetsById(ids: List[UUID]): IO[Map[UUID, Target]] =
+    ids.distinct.toNel.fold(IO.pure(Map.empty[UUID, Target]))(nel =>
+      tx((fr"select" ++ targetCols ++ fr"from deploy_target t where" ++ Fragments.in(fr"t.id", nel))
+        .query[Target].to[List].map(_.map(t => t.id -> t).toMap))
+    )
+
   def targets(projectId: UUID): IO[List[Target]] =
     tx((fr"select" ++ targetCols ++ fr"from deploy_target t where t.project_id = $projectId order by t.name")
       .query[Target].to[List])
@@ -230,13 +237,18 @@ final class DeployStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   /**
    * ハートビート: 最後に見えた時刻（1分単位）・agent の版・今の版を記録する.
-   * 今の版がこのプロジェクトのリリースの ID なら、そのリリースに結び付ける.
+   * 今の版が、このノードに置く指示を出したことのあるリリース（か、すでに結び付けているもの）なら、そのリリースに結び付ける
+   * （結び付けた版は「戻す先」になり、agent が取り出せるので、ほかのリリースの ID を名乗らせない）.
    */
   def heartbeat(node: Node, current: Option[String], version: Option[String], now: Instant): IO[Unit] = tx {
     val rel = current.flatMap(uuidOpt)
     for {
       known <- rel.flatTraverse(r =>
-        sql"select id from release where id = $r and project_id = ${node.projectId}".query[UUID].option
+        sql"""select r.id from release r where r.id = $r and r.project_id = ${node.projectId} and (
+                exists (select 1 from deployment_step s join deployment d on d.id = s.deployment_id
+                        where s.node_id = ${node.id} and d.release_id = r.id)
+                or exists (select 1 from deploy_node n where n.id = ${node.id} and n.current_release = r.id))"""
+          .query[UUID].option
       )
       _ <- sql"""update deploy_node set current_release = $known, current_label = ${current.map(_.take(100))},
                    agent_version = coalesce(${version.map(_.take(50))}, agent_version),

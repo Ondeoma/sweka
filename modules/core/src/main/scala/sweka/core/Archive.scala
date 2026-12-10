@@ -119,6 +119,21 @@ object Archive {
       )
   }
 
+  /** ディレクトリの直下にあるもの（ディレクトリが無ければ空）. */
+  def children(dir: Path): List[Path] =
+    if !Files.isDirectory(dir) then Nil
+    else {
+      val s = Files.list(dir)
+      try s.toArray.toList.map(_.asInstanceOf[Path])
+      finally s.close()
+    }
+
+  /** dir（無ければ作る）に一時ファイルを作る. */
+  def tempFile(dir: Path, prefix: String, suffix: String): Path = {
+    Files.createDirectories(dir)
+    Files.createTempFile(dir, prefix, suffix)
+  }
+
   /** ディレクトリを中身ごと消す（無ければ何もしない. リンクはたどらずにリンクだけを消す）. */
   def removeTree(dir: Path): Unit =
     if Files.isSymbolicLink(dir) then Files.deleteIfExists(dir)

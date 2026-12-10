@@ -11,6 +11,23 @@ import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 /** バックエンドの REST API（共通部分は sbirds-lib の ApiBase. CSRF 対策のヘッダー X-Sweka: 1 は Main で Fetch.extraHeaders に設定する）. */
 object Api extends sbirds.web.ApiBase {
 
+  /** 直近のログインが要る操作を断られたときのコード（ErrorCode.ReauthRequired）. */
+  private val ReauthCode = "SWEKA-1026"
+
+  /** 直近のログインが要る操作（承認を弱める変更・管理者の付け外しなど）を断られたら、ログインし直すかを尋ねる（戻る先は今の画面）. */
+  override protected def handle(res: org.scalajs.dom.Response): Future[Option[Json]] =
+    if (res.status != 403) super.handle(res)
+    else
+      res.clone().text().toFuture.recover(_ => "").flatMap { t =>
+        if (parser.parse(t).toOption.flatMap(_.hcursor.get[String]("code").toOption).contains(ReauthCode)) {
+          val back = org.scalajs.dom.window.location.pathname + org.scalajs.dom.window.location.search
+          Dialog.confirm("安全のため、ログインし直してからこの操作をしてください。ログインし直しますか？", "ログインし直す", danger = false) {
+            org.scalajs.dom.window.location.href = loginUrl(back)
+          }
+        }
+        super.handle(res)
+      }
+
   // ---------------------------------------------------------------- 認証・自分
 
   def clientConfig(): Future[ClientConfigDto] = get[ClientConfigDto]("/api/client-config")
@@ -43,8 +60,8 @@ object Api extends sbirds.web.ApiBase {
     put[List[UserBrief]](pr(name) + "/admins", SetAdminsReq(ids).asJson)
 
   def tokens(name: String): Future[List[DeployTokenDto]] = get[List[DeployTokenDto]](pr(name) + "/tokens")
-  def createToken(name: String, tokenName: String): Future[CreatedDeployTokenDto] =
-    post[CreatedDeployTokenDto](pr(name) + "/tokens", CreateDeployTokenReq(tokenName).asJson)
+  def createToken(name: String, r: CreateDeployTokenReq): Future[CreatedDeployTokenDto] =
+    post[CreatedDeployTokenDto](pr(name) + "/tokens", r.asJson)
   def revokeToken(name: String, id: UUID): Future[Unit] = delete(pr(name) + s"/tokens/$id")
 
   def regenerateHookSecret(name: String): Future[HookSecretDto] = post[HookSecretDto](pr(name) + "/hook-secret")

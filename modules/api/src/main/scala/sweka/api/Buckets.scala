@@ -120,20 +120,12 @@ object Buckets {
       client.putBucketPolicy(PutBucketPolicyRequest.builder().bucket(name).policy(policy(name, keyId)).build()); ()
     }
 
-    def delete(name: String): IO[Unit] = IO.blocking {
-      try {
-        // 中身を消してからバケットを消す（1000 件ずつ）
-        var more = true
-        while (more) {
-          val objs = client.listObjectsV2(ListObjectsV2Request.builder().bucket(name).maxKeys(1000).build()).contents()
-            .asScala.toList
-          objs.foreach(o => client.deleteObject(DeleteObjectRequest.builder().bucket(name).key(o.key()).build()))
-          more = objs.nonEmpty
-        }
-        client.deleteBucket(DeleteBucketRequest.builder().bucket(name).build())
-        ()
-      } catch { case e: S3Exception if e.statusCode == 404 => () }
-    }
+    def delete(name: String): IO[Unit] =
+      // 中身を消してからバケットを消す
+      deleteObjects(name, "") *> IO.blocking {
+        try { client.deleteBucket(DeleteBucketRequest.builder().bucket(name).build()); () }
+        catch { case e: S3Exception if e.statusCode == 404 => () }
+      }
 
     def list(prefix: String): IO[List[String]] =
       IO.blocking(client.listBuckets().buckets().asScala.toList.map(_.name()).filter(_.startsWith(prefix)))
@@ -149,6 +141,7 @@ object Buckets {
         catch { case e: S3Exception if e.statusCode == 404 => None }
       })(_.traverse_(in => IO.blocking(in.close())))
 
+    /** prefix で始まるオブジェクトを消す（1000 件ずつ一覧して消す）. */
     def deleteObjects(bucket: String, prefix: String): IO[Unit] = IO.blocking {
       try {
         var more = true

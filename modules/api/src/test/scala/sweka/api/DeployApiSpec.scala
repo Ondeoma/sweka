@@ -135,11 +135,19 @@ class DeployApiSpec extends ApiFixtures {
       rootKey <- key(e, root)
       rootCookie <- session(e, root)
       otherCookie <- session(e, other)
-      _ <- call(
+      // 管理者の入れ替えは、画面のセッションで直近にログインした人だけ（API キーでは断る）
+      adminsByKey <- call(
         e,
         Method.PUT,
         s"/api/projects/$p/admins",
         rootKey,
+        Some(Json.obj("userIds" -> List(root.id, other.id).asJson))
+      )
+      _ <- callAsSession(
+        e,
+        Method.PUT,
+        s"/api/projects/$p/admins",
+        rootCookie,
         Some(Json.obj("userIds" -> List(root.id, other.id).asJson))
       )
       nodeByKey <-
@@ -180,13 +188,13 @@ class DeployApiSpec extends ApiFixtures {
       byCookieOnly <- run(
         e,
         Request[IO](Method.POST, Uri.unsafeFromString(s"/api/projects/$p/deployments/$n/approve"))
-          .putHeaders("Cookie" -> s"${cfg.cookieName}=$otherCookie")
+          .putHeaders("Cookie" -> s"${cfg.sessionCookieName}=$otherCookie")
       )
       // Cookie に、形の違う Authorization を添えても、Cookie のセッションとしては扱わない
       byCookieAndBasic <- run(
         e,
         Request[IO](Method.POST, Uri.unsafeFromString(s"/api/projects/$p/deployments/$n/approve"))
-          .putHeaders("Cookie" -> s"${cfg.cookieName}=$otherCookie", "Authorization" -> "Basic eDp5")
+          .putHeaders("Cookie" -> s"${cfg.sessionCookieName}=$otherCookie", "Authorization" -> "Basic eDp5")
       )
       byOther <- callAsSession(e, Method.POST, s"/api/projects/$p/deployments/$n/approve", otherCookie)
       mcp <- call(
@@ -206,6 +214,7 @@ class DeployApiSpec extends ApiFixtures {
       )
       list <- call(e, Method.GET, s"/api/projects/$p/deployments?target=production", token)
     } yield {
+      assertEquals(str(adminsByKey._2, "code"), ErrorCode.SessionOnly.code)
       assertEquals(nodeByKey._1, Status.Forbidden) // ノードのトークンは画面のセッションからだけ
       assertEquals(req._1, Status.Created, req._2.noSpaces)
       assertEquals(str(req._2, "status"), "pending")

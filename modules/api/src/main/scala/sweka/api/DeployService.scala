@@ -57,8 +57,28 @@ final class DeployService(projects: ProjectService,
   def target(p: Project, name: String): Res[Target] =
     deploys.target(p.id, name).map(_.toRight(AppError(ErrorCode.TargetNotFound)))
 
+  /** 配置先を見つけてから f（無ければ TargetNotFound）. */
+  private def withTarget[A](p: Project, name: String)(f: Target => Res[A]): Res[A] =
+    target(p, name).flatMap(_.fold(e => IO.pure(Left(e)), f))
+
+  /** 1 つの配置先（その配置先のノードだけを読む）. */
   private def targetDto(p: Project, name: String): Res[TargetDto] =
-    targets(p).map(_.find(_.name == name).toRight(AppError(ErrorCode.TargetNotFound)))
+    deploys.target(p.id, name).flatMap {
+      case None => fail(ErrorCode.TargetNotFound)
+      case Some(t) =>
+        (deploys.nodes(List(t.id)), deploys.currentReleases(p.id)).tupled.map((ns, cur) =>
+          Right(TargetDto(
+            t.id,
+            t.name,
+            t.requiresApproval,
+            t.twoPerson,
+            t.stuiHook.flatMap(hostOf),
+            ns.getOrElse(t.id, Nil),
+            cur.get(t.id),
+            t.createdAt
+          ))
+        )
+    }
 
   /** stui の受信 Webhook の URL（空文字は外す）. Left は誤り. */
   private def hookOf(v: Option[String], current: Option[String]): Either[AppError, Option[String]] =
@@ -90,15 +110,18 @@ final class DeployService(projects: ProjectService,
       }
   }
 
+  /**
+   * 変える. 承認を弱める変更（承認を要らなくする・2 人の目を外す）は、画面のセッションで直近にログインした人だけ
+   * （漏れた API キーで承認を外して、そのまま本番へデプロイできないように）.
+   */
   def updateTarget(p: Project, s: AuthSession, name: String, r: SaveTargetReq): Res[TargetDto] =
-    target(p, name).flatMap {
-      case Left(e) => IO.pure(Left(e))
-      case Right(t) =>
-        hookOf(r.stuiHook, t.stuiHook) match {
-          case Left(e) => IO.pure(Left(e))
-          case Right(hook) =>
-            val approval = r.requiresApproval.getOrElse(t.requiresApproval)
-            val two = r.twoPerson.getOrElse(t.twoPerson)
+    withTarget(p, name) { t =>
+      hookOf(r.stuiHook, t.stuiHook) match {
+        case Left(e) => IO.pure(Left(e))
+        case Right(hook) =>
+          val approval = r.requiresApproval.getOrElse(t.requiresApproval)
+          val two = r.twoPerson.getOrElse(t.twoPerson)
+          val save =
             deploys.updateTarget(t.id, approval, two, hook) *>
               audit(
                 s,
@@ -107,17 +130,19 @@ final class DeployService(projects: ProjectService,
                 name,
                 Json.obj("approval" -> approval.asJson, "twoPerson" -> two.asJson, "stui" -> hook.isDefined.asJson)
               ) *> targetDto(p, name)
-        }
+          if Rollout.weakens(t, approval, two) then Res.recentSession(s)(save) else save
+      }
     }
 
+  /** 消す（画面のセッションで直近にログインした人だけ. 承認の要る配置先を消して、要らない配置先を作り直させない）. */
   def deleteTarget(p: Project, s: AuthSession, name: String): Res[Unit] =
-    target(p, name).flatMap {
-      case Left(e) => IO.pure(Left(e))
-      case Right(t) =>
+    Res.recentSession(s) {
+      withTarget(p, name) { t =>
         deploys.deleteTarget(t.id).flatMap {
           case false => fail(ErrorCode.TargetBusy)
           case true => audit(s, p, "target.delete", name, Json.obj()).as(Right(()))
         }
+      }
     }
 
   // ---------------------------------------------------------------- ノード（agent）
@@ -128,19 +153,17 @@ final class DeployService(projects: ProjectService,
     if !s.isSession then fail(ErrorCode.SessionOnly)
     else if !Rules.targetName(name) then fail(ErrorCode.TargetNameInvalid)
     else
-      target(p, targetName).flatMap {
-        case Left(e) => IO.pure(Left(e))
-        case Right(t) =>
-          deploys.countNodes(t.id).flatMap {
-            case n if n >= MaxNodes => fail(ErrorCode.TargetTooMany)
-            case _ =>
-              val (token, prefix) = AgentTokens.generate()
-              deploys.createNode(t.id, name, prefix, Crypto.sha256(token)).flatMap {
-                case None => fail(ErrorCode.TargetNameTaken)
-                case Some(_) =>
-                  audit(s, p, "node.create", s"$targetName/$name", Json.obj()) *> nodeToken(p, targetName, name, token)
-              }
-          }
+      withTarget(p, targetName) { t =>
+        deploys.countNodes(t.id).flatMap {
+          case n if n >= MaxNodes => fail(ErrorCode.TargetTooMany)
+          case _ =>
+            val (token, prefix) = AgentTokens.generate()
+            deploys.createNode(t.id, name, prefix, Crypto.sha256(token)).flatMap {
+              case None => fail(ErrorCode.TargetNameTaken)
+              case Some(_) =>
+                audit(s, p, "node.create", s"$targetName/$name", Json.obj()) *> nodeToken(p, targetName, name, token)
+            }
+        }
       }
   }
 
@@ -148,15 +171,13 @@ final class DeployService(projects: ProjectService,
   def regenerateNodeToken(p: Project, s: AuthSession, targetName: String, name: String): Res[NodeTokenDto] =
     if !s.isSession then fail(ErrorCode.SessionOnly)
     else
-      target(p, targetName).flatMap {
-        case Left(e) => IO.pure(Left(e))
-        case Right(t) =>
-          val (token, prefix) = AgentTokens.generate()
-          deploys.setNodeToken(t.id, name, prefix, Crypto.sha256(token)).flatMap {
-            case false => fail(ErrorCode.NodeNotFound)
-            case true =>
-              audit(s, p, "node.token", s"$targetName/$name", Json.obj()) *> nodeToken(p, targetName, name, token)
-          }
+      withTarget(p, targetName) { t =>
+        val (token, prefix) = AgentTokens.generate()
+        deploys.setNodeToken(t.id, name, prefix, Crypto.sha256(token)).flatMap {
+          case false => fail(ErrorCode.NodeNotFound)
+          case true =>
+            audit(s, p, "node.token", s"$targetName/$name", Json.obj()) *> nodeToken(p, targetName, name, token)
+        }
       }
 
   private def nodeToken(p: Project, targetName: String, name: String, token: String): Res[NodeTokenDto] =
@@ -165,13 +186,11 @@ final class DeployService(projects: ProjectService,
     ))
 
   def deleteNode(p: Project, s: AuthSession, targetName: String, name: String): Res[Unit] =
-    target(p, targetName).flatMap {
-      case Left(e) => IO.pure(Left(e))
-      case Right(t) =>
-        deploys.deleteNode(t.id, name).flatMap {
-          case false => fail(ErrorCode.NodeNotFound)
-          case true => audit(s, p, "node.delete", s"$targetName/$name", Json.obj()).as(Right(()))
-        }
+    withTarget(p, targetName) { t =>
+      deploys.deleteNode(t.id, name).flatMap {
+        case false => fail(ErrorCode.NodeNotFound)
+        case true => audit(s, p, "node.delete", s"$targetName/$name", Json.obj()).as(Right(()))
+      }
     }
 
   // ---------------------------------------------------------------- デプロイ
@@ -197,8 +216,16 @@ final class DeployService(projects: ProjectService,
         case Caller.Person(s) => projects.canManage(p, s)
         case Caller.Token(_) => IO.pure(false)
       }
-    } yield rows.map { r =>
-      val (can, hint) = approval(r, ts.get(r.d.targetId), c, manage)
+    } yield build(c, rows, steps, ts, _ => manage)
+
+  /** 画面・API に返す形（手順・配置先・管理者かは、まとめて読んだものを渡す）. */
+  private def build(c: Caller,
+                    rows: List[DeploymentRow],
+                    steps: Map[UUID, List[StepRow]],
+                    ts: Map[UUID, Target],
+                    manage: UUID => Boolean): List[DeploymentDto] =
+    rows.map { r =>
+      val (can, hint) = approval(r, ts.get(r.d.targetId), c, manage(r.d.projectId))
       DeploymentDto(
         r.d.id,
         r.project,
@@ -253,7 +280,7 @@ final class DeployService(projects: ProjectService,
           case _ =>
             val note = r.note.map(_.trim).filter(_.nonEmpty).map(_.take(500))
             for {
-              row <- deploys.createDeployment(p.id, t.id, rel.id, Rollout.initial(t), c.userId, c.label, c.via, note)
+              row <- deploys.createDeployment(p.id, t.id, rel.id, Rollout.initial(t), c.requester, c.label, c.via, note)
               _ <- activity.audit(
                 c.userId,
                 c.via,
@@ -302,13 +329,14 @@ final class DeployService(projects: ProjectService,
         }
     }
 
-  /** すべてのプロジェクトの承認待ち（見ている人が承認できるかも付ける）. */
+  /** すべてのプロジェクトの承認待ち（見ている人が承認できるかも付ける. 手順・配置先・管理者かはまとめて読む）. */
   def pendingAll(s: AuthSession): IO[List[DeploymentDto]] =
-    deploys.pendingAll.flatMap(rows =>
-      rows.groupBy(_.d.projectId).toList.flatTraverse((id, rs) =>
-        projects.byId(id).flatMap(_.fold(IO.pure(Nil))(dtos(_, Caller.Person(s), rs)))
-      )
-    ).map(_.sortBy(d => (d.project, d.number)))
+    for {
+      rows <- deploys.pendingAll
+      steps <- deploys.steps(rows.map(_.d.id))
+      ts <- deploys.targetsById(rows.map(_.d.targetId))
+      manage <- projects.managed(s)
+    } yield build(Caller.Person(s), rows, steps, ts, manage).sortBy(d => (d.project, d.number))
 
   /** まとめて承認する（画面のセッションからだけ）. 1 件ずつ approve と同じ確認をし、承認できないものは理由を返して飛ばす. */
   def approveMany(s: AuthSession, items: List[DeploymentRef]): Res[List[ApproveResultDto]] =
@@ -319,10 +347,18 @@ final class DeployService(projects: ProjectService,
           .map(r => ApproveResultDto(i.project, i.number, r.isRight, r.left.toOption.map(_.message)))
       ).map(Right(_))
 
-  /** 取り消す（終わっていないもの. 実行中なら、待っているノードは飛ばす. 動いているノードの報告は記録だけする）. */
+  /**
+   * 取り消す（終わっていないもの. 実行中なら、待っているノードは飛ばす. 動いているノードの報告は記録だけする）.
+   * デプロイトークンは、範囲（deploy・deploy:<配置先>）に入る配置先のものだけ.
+   */
   def cancel(p: Project, c: Caller, number: Int): Res[DeploymentDto] =
     deploys.deployment(p.id, number).flatMap {
       case None => fail(ErrorCode.DeploymentNotFound)
+      case Some(row) if c match {
+            case Caller.Token(t) => !t.canRollout(row.target)
+            case _ => false
+          } =>
+        fail(ErrorCode.TokenScopeMissing)
       case Some(row) =>
         IO.realTimeInstant.flatMap(now => deploys.cancel(row.d.id, c.label, now)).flatMap {
           case false => fail(ErrorCode.DeploymentFinished)

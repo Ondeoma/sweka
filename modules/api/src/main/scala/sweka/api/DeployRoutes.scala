@@ -9,7 +9,8 @@ import sweka.shared.*
 
 /**
  * デプロイの窓口: リリース（作る・一覧）・配置先とノード（管理者）・デプロイ（依頼・承認・取り消し）.
- * 承認は画面のセッションからだけ（API キー・デプロイトークン・MCP では承認できない）.
+ * 承認と、承認を弱める配置先の変更・配置先の削除は、画面のセッション（直近のログイン）からだけ
+ * （API キー・デプロイトークン・MCP ではできない）.
  */
 final class DeployRoutes(projects: ProjectService,
                          envs: EnvService,
@@ -52,7 +53,7 @@ final class DeployRoutes(projects: ProjectService,
   /** 配布物（tar.gz）を受け取ってリリースにする（CI の main 用）. 新しく作ったら 201、同じ中身があれば 200. */
   private def putRelease(req: Request[IO], p: String): IO[Response[IO]] =
     callerOf(req)(c =>
-      respond(projects.withProject(p, c, Need.Deploy)(pr =>
+      respond(projects.withProject(p, c, Need.Release(None))(pr =>
         releases.upload(pr, c, req.body, param(req, "sha"), param(req, "ref"), param(req, "note"))
       ))(created)
     )
@@ -67,7 +68,7 @@ final class DeployRoutes(projects: ProjectService,
   /** プレビュー環境の今の版をリリースにする（「この版をリリースにする」）. */
   private def postEnvRelease(req: Request[IO], p: String, e: String): IO[Response[IO]] =
     callerOf(req)(c =>
-      respond(projects.withProject(p, c, Need.Deploy)(pr =>
+      respond(projects.withProject(p, c, Need.Release(Some(e)))(pr =>
         envs.get(pr, e).flatMap {
           case Left(x) => IO.pure(Left(x))
           case Right(env) => releases.fromEnv(pr, c, env, param(req, "note"))
@@ -124,7 +125,7 @@ final class DeployRoutes(projects: ProjectService,
   private def postDeployment(req: Request[IO], p: String): IO[Response[IO]] =
     callerOf(req)(c =>
       body[RequestDeployReq](req)(r =>
-        respond(projects.withProject(p, c, Need.Deploy)(deploys.request(_, c, r)))(Created(_))
+        respond(projects.withProject(p, c, Need.Rollout(Some(r.target.trim)))(deploys.request(_, c, r)))(Created(_))
       )
     )
 
@@ -155,5 +156,5 @@ final class DeployRoutes(projects: ProjectService,
     }
 
   private def postCancel(req: Request[IO], p: String, n: Int): IO[Response[IO]] =
-    callerOf(req)(c => okJson(projects.withProject(p, c, Need.Deploy)(deploys.cancel(_, c, n))))
+    callerOf(req)(c => okJson(projects.withProject(p, c, Need.Rollout(None))(deploys.cancel(_, c, n))))
 }

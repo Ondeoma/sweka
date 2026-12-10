@@ -78,17 +78,18 @@ final class UserRoutes(users: UserStore, activity: ActivityStore, idp: IdpDirect
   private def getAdminUsers(req: Request[IO]): IO[Response[IO]] =
     admin(req)(_ => users.list(param(req, "q"), includeDisabled = true, 2000).flatMap(Ok(_)))
 
+  /** システム管理者の付け外し・無効化（画面のセッションで、直近にログインした人だけ. 漏れた API キーで管理者を増やさせない）. */
   private def patchAdminUser(req: Request[IO], id: UUID): IO[Response[IO]] =
     admin(req)(s =>
       body[UpdateUserReq](req) { r =>
         if id == s.user.id && (r.isAdmin.contains(false) || r.disabled.contains(true)) then
           err(ErrorCode.UserSelfDemotion)
         else
-          users.update(id, r.isAdmin, r.disabled).flatMap {
-            case true => activity.audit(Some(s.user.id), s.viaString, "user.update", Some(id.toString), r.asJson) *>
-                NoContent()
-            case false => err(ErrorCode.UserNotFound)
-          }
+          respond(Res.recentSession(s)(users.update(id, r.isAdmin, r.disabled).flatMap {
+            case true =>
+              activity.audit(Some(s.user.id), s.viaString, "user.update", Some(id.toString), r.asJson).as(Right(()))
+            case false => Res.fail(ErrorCode.UserNotFound)
+          }))(_ => NoContent())
       }
     )
 

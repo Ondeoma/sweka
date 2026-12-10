@@ -77,7 +77,7 @@ class CoreSpec extends FunSuite {
     assert(err("command: [node]\nport: 9000\nimage: \"docker.io/library/node:22 --privileged\"").contains("image"))
   }
 
-  test("deploy.yml: 前の版で記録した記述（image・command が無い JSON）も読める") {
+  test("deploy.yml: 記録した記述の項目が無ければ既定値で読む（image・command が無い JSON）") {
     import io.circe.syntax.*
     val old = DeploySpec("a.B", 9000).asJson.mapObject(_.remove("image").remove("command"))
     assertEquals(old.as[DeploySpec], Right(DeploySpec("a.B", 9000)))
@@ -117,12 +117,28 @@ class CoreSpec extends FunSuite {
     assert(!Rules.envName("pr--12") && !Rules.envName("-x") && !Rules.envName("x-") && !Rules.envName("feat/x"))
   }
 
-  test("名前: ブランチから環境の名前を作る") {
-    assertEquals(Rules.envFromBranch("main"), Some("main"))
-    assertEquals(Rules.envFromBranch("feature/Login_Page"), Some("feature-login-page"))
-    assertEquals(Rules.envFromBranch("--a//b--"), Some("a-b"))
-    assertEquals(Rules.envFromBranch("あいう"), None)
-    assertEquals(Rules.envFromBranch("x" * 29 + "-yyyy").map(_.length), Some(29)) // 30 文字で切ったら、末尾の - も除く
+  test("デプロイトークンの範囲: 読み書きと、範囲・環境の名前の頭での絞り込み") {
+    assertEquals(DeployScope.parse("deploy:staging"), Some(DeployScope.Deploy(Some("staging"))))
+    assertEquals(DeployScope.parse("deploy:Bad--name"), None)
+    assertEquals(DeployScope.parse("admin"), None)
+    assertEquals(
+      List("preview", "release", "deploy", "gateway").flatMap(DeployScope.parse).map(_.asString),
+      List(
+        "preview",
+        "release",
+        "deploy",
+        "gateway"
+      )
+    )
+    val id = java.util.UUID.randomUUID()
+    val pr = DeployToken(id, id, "pr", Set(DeployScope.Preview), envPrefix = Some("pr-"))
+    assert(pr.canPreview("pr-12") && !pr.canPreview("main") && pr.canPass("pr-1") && !pr.canPass("main"))
+    assert(!pr.canRelease && !pr.canRolloutAny && !pr.canRollout("staging") && pr.canView)
+    val rel = DeployToken(id, id, "main", Set(DeployScope.Release, DeployScope.Deploy(Some("staging"))))
+    assert(rel.canRelease && rel.canRollout("staging") && !rel.canRollout("production") && !rel.canPreview("main"))
+    val gw = DeployToken(id, id, "smoke", Set(DeployScope.Gateway), envName = Some("pr-1"))
+    assert(gw.canPass("pr-1") && !gw.canPass("pr-10") && !gw.canView && !gw.canPreview("pr-1"))
+    assert(Rules.envPrefix("pr-") && !Rules.envPrefix("-x") && !Rules.envPrefix("a--") && !Rules.envPrefix("x" * 30))
   }
 
   test("ホスト名: <環境>--<プロジェクト>.<PREVIEW_DOMAIN> を分ける") {

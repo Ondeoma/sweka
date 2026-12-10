@@ -22,6 +22,9 @@ final class EnvLocks private (slots: Ref[IO, Map[(UUID, String), (Mutex[IO], Lon
       (mx, mine) = ticket
       r <- mx.lock.surround(slots.get.map(_.get(key).exists(_._2 == mine)).flatMap(latest =>
         if latest then f else superseded
+      ).guarantee(
+        // あとから待つ人がいなければ、表から外す（試した名前の分だけ表が増え続けないように）
+        slots.update(m => if m.get(key).exists(_._2 == mine) then m - key else m)
       ))
     } yield r
 }

@@ -92,8 +92,14 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   // ---------------------------------------------------------------- セッション
 
-  def createSession(hash: Array[Byte], userId: UUID, expires: Instant, idToken: Option[String] = None): IO[Unit] = tx(
-    sql"insert into session (token_hash, user_id, expires_at, id_token) values ($hash, $userId, $expires, $idToken)".update.run.void
+  /** セッションを作る. gateway は入口のセッション（環境のホストの Cookie）. */
+  def createSession(hash: Array[Byte],
+                    userId: UUID,
+                    expires: Instant,
+                    idToken: Option[String] = None,
+                    gateway: Boolean = false): IO[Unit] = tx(
+    sql"""insert into session (token_hash, user_id, expires_at, id_token, gateway)
+          values ($hash, $userId, $expires, $idToken, $gateway)""".update.run.void
   )
 
   /** ユーザーと所属するグループを1回で読む列（u は app_user。グループは名前の順）。 */
@@ -105,19 +111,33 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
   private def withGroups(u: User, ids: List[UUID], names: List[String]): (User, List[Group]) =
     (u, ids.zip(names).map(Group(_, _)))
 
-  def findSession(hash: Array[Byte], now: Instant): IO[Option[(User, List[Group])]] = tx(
-    (fr"select" ++ userWithGroups ++ fr"""from session s join app_user u on u.id = s.user_id
-      where s.token_hash = $hash and s.expires_at > $now and not u.disabled""")
-      .query[(User, List[UUID], List[String])].option.map(_.map(withGroups))
+  /** 有効なセッションの持ち主・グループと、作った時刻（ログインした時刻）. gateway は入口のセッションを探すか. */
+  def findSession(hash: Array[Byte], now: Instant, gateway: Boolean = false)
+    : IO[Option[(User, List[Group], Instant)]] = tx(
+    (fr"select" ++ userWithGroups ++ fr""", s.created_at from session s join app_user u on u.id = s.user_id
+      where s.token_hash = $hash and s.expires_at > $now and s.gateway = $gateway and not u.disabled""")
+      .query[(User, List[UUID], List[String], Instant)].option.map(_.map { (u, ids, names, at) =>
+        val (user, gs) = withGroups(u, ids, names)
+        (user, gs, at)
+      })
   )
 
   /** セッションの id_token（OIDC でログインしたとき）. */
   def sessionIdToken(hash: Array[Byte]): IO[Option[String]] =
     tx(sql"select id_token from session where token_hash = $hash".query[Option[String]].option.map(_.flatten))
 
-  /** セッションを消し、IdP からログアウトするための id_token を返す. */
-  def deleteSession(hash: Array[Byte]): IO[Option[String]] =
-    tx(sql"delete from session where token_hash = $hash returning id_token".query[Option[String]].option.map(_.flatten))
+  /**
+   * セッションを消し、IdP からログアウトするための id_token を返す.
+   * その人の入口のセッション（環境のホストの Cookie）もまとめて消す（本体でログアウトしたら、環境も開けなくなるように）.
+   */
+  def deleteSession(hash: Array[Byte]): IO[Option[String]] = tx(
+    sql"delete from session where token_hash = $hash and not gateway returning user_id, id_token"
+      .query[(UUID, Option[String])].option.flatMap {
+        case None => none[String].pure[ConnectionIO]
+        case Some((uid, idToken)) =>
+          sql"delete from session where user_id = $uid and gateway".update.run.as(idToken)
+      }
+  )
 
   def purgeExpired(now: Instant): IO[Unit] = tx(sql"delete from session where expires_at < $now".update.run *>
     sql"delete from login_state where created_at < now() - interval '1 hour'".update.run *>

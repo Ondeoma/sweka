@@ -88,10 +88,7 @@ final class ReleaseService(deploys: DeployStore,
       }
 
   private def temp(prefix: String, suffix: String): Resource[IO, Path] =
-    Resource.make(IO.blocking {
-      Files.createDirectories(tmpDir)
-      Files.createTempFile(tmpDir, prefix, suffix)
-    })(f => IO.blocking(Files.deleteIfExists(f)).void)
+    Resource.make(IO.blocking(Archive.tempFile(tmpDir, prefix, suffix)))(f => IO.blocking(Files.deleteIfExists(f)).void)
 
   private def tempDir: Resource[IO, Path] =
     Resource.make(IO.blocking {

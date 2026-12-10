@@ -15,3 +15,7 @@ export S3_ENDPOINT=http://localhost:3930 S3_ACCESS_KEY=sweka S3_SECRET_KEY=sweka
 export S3_PUBLIC_ENDPOINT=http://host.containers.internal:3930
 # podman machine のメモリ（2GB）に収まるよう、同時に置ける環境を絞る
 export MAX_ENVS=${MAX_ENVS:-2}
+# 開発では環境用の S3 の鍵を作らず、sweka の鍵を環境に渡す（DEV_LOGIN のときだけ効く）
+export PREVIEW_S3_SHARE_KEY=true
+# 開発機では外向きの通信を絞らないので、配布の前の確かめを外す（本番は既定の restricted. README の「プレビューの外向きの通信」）
+export PREVIEW_EGRESS=${PREVIEW_EGRESS:-open}
