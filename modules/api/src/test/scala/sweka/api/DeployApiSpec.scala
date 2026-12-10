@@ -230,8 +230,9 @@ class DeployApiSpec extends ApiFixtures {
       assertEquals(viewOther._2.hcursor.get[Boolean]("canApprove"), Right(true))
       assertEquals(byCookieOnly._1, Status.Forbidden)
       assertEquals(str(byCookieOnly._2, "code"), ErrorCode.CrossSiteRequest.code)
-      assertEquals(byCookieAndBasic._1, Status.Unauthorized)
-      assertEquals(str(byCookieAndBasic._2, "code"), ErrorCode.NotLoggedIn.code)
+      // Bearer 以外（Basic など）を添えても、Cookie があれば CSRF の確かめを飛ばさない
+      assertEquals(byCookieAndBasic._1, Status.Forbidden)
+      assertEquals(str(byCookieAndBasic._2, "code"), ErrorCode.CrossSiteRequest.code)
       assertEquals(byOther._1, Status.Ok, byOther._2.noSpaces)
       assertEquals(str(byOther._2, "status"), "running")
       assertEquals(str(byOther._2, "approvedBy"), "承認する人")
