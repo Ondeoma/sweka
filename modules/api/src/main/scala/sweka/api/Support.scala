@@ -1,7 +1,7 @@
 package sweka.api
 
 import cats.effect.*
-import sbirds.http.RateLimitConfig
+import sbirds.http.{OidcLoginFlow, RateLimitConfig}
 import sbirds.shared.AppError
 
 import scala.concurrent.duration.*
@@ -23,6 +23,19 @@ final case class ApiConfig(adminGroups: Set[String],
   def sessionCookieName: String = hostOnly(cookieName)
 
   def loginStateCookieName: String = hostOnly("sweka_login_state")
+
+  /**
+   * ログインの途中の state を入れる Cookie. __Host- の Cookie は Path=/ でないとブラウザが保存しないので、
+   * lib の既定（/auth）ではなく / にする.
+   */
+  def loginStateCookie: OidcLoginFlow.StateCookie = OidcLoginFlow.StateCookie(
+    loginStateCookieName,
+    cookieSecure,
+    maxAge = 900,
+    path = "/",
+    clear = OidcLoginFlow.Clear.Never,
+    checkWithoutCode = true
+  )
 
   private def hostOnly(n: String): String = if cookieSecure then s"__Host-$n" else n
 }

@@ -35,13 +35,7 @@ final class AuthRoutes(oidc: Option[OidcClient],
   private val flow = new OidcLoginFlow.Host[LoginResult] {
     val idp = oidc.map(OidcLoginFlow.Idp(_))
     // state をこのブラウザの Cookie にも入れ、戻ってきたときに照合する（他人のログインを踏ませる攻撃を防ぐ）
-    val cookie = OidcLoginFlow.StateCookie(
-      cfg.loginStateCookieName,
-      cfg.cookieSecure,
-      maxAge = 900,
-      clear = OidcLoginFlow.Clear.Never,
-      checkWithoutCode = true
-    )
+    val cookie = cfg.loginStateCookie
 
     def returnTo(req: Request[IO]): String = safeReturn(param(req, "returnTo"))
     def saveState(state: String, verifier: String, nonce: String, returnTo: String): IO[Unit] =

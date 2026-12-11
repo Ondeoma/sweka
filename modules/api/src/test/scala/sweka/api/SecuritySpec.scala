@@ -287,6 +287,11 @@ class SecuritySpec extends ApiFixtures {
     val secure = ApiConfig(Set.empty, cookieSecure = true, "https://sweka.example.com")
     assertEquals(secure.sessionCookieName, "__Host-sweka_session")
     assertEquals(secure.loginStateCookieName, "__Host-sweka_login_state")
+    // __Host- の Cookie は Path=/・Secure でないとブラウザが保存しない
+    val state = secure.loginStateCookie.set("s")
+    assertEquals(state.path, Some("/"))
+    assert(state.secure)
+    assertEquals(secure.loginStateCookie.expired.path, Some("/"))
     assertEquals(cfg.sessionCookieName, "sweka_session")
   }
 }
