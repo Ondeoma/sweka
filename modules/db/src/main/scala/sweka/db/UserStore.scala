@@ -12,16 +12,21 @@ import sweka.shared.*
 import java.time.Instant
 import java.util.UUID
 
-/** ユーザー・グループ・セッション・ログイン途中の状態・APIキー。 */
+/**
+ * ユーザー・グループ・セッション・ログイン途中の状態・APIキー。
+ * 読み出した User.disabled は「使えない人か」（管理者が無効にした、または IdP〈sruru〉で止めた. UserStore.usable）。
+ */
 final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
 
-  private val userCols = fr"u.id, u.sub, u.name, u.email, u.avatar_url, u.is_admin, u.disabled, u.timezone"
+  private val userCols =
+    fr"u.id, u.sub, u.name, u.email, u.avatar_url, u.is_admin, not" ++ UserStore.usable("u") ++ fr", u.timezone"
 
   // ---------------------------------------------------------------- ユーザー
 
   /**
    * ログイン時に作成・更新する。アイコン（avatar）は IdP（sruru）で登録したもの（picture）をそのまま写す。IdP で外されていたら（None）こちらも外す。
    * timezone は新しく作るときだけ使う。
+   * IdP で止めた印も外す（ログインできたのは、IdP が使ってよいと判断したため. 管理者の disabled は変えない）。
    */
   def upsert(sub: String,
              name: String,
@@ -31,7 +36,7 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
     sql"""insert into app_user (id, sub, name, email, avatar_url, timezone, last_login_at)
           values (${UUID.randomUUID()}, $sub, $name, $email, $avatar, $timezone, now())
           on conflict (sub) do update set name = excluded.name, email = excluded.email, avatar_url = excluded.avatar_url,
-            last_login_at = now()
+            last_login_at = now(), idp_revoked_at = null, idp_revoked_reason = null
           returning id, sub, name, email, avatar_url, is_admin, disabled, timezone""".query[User].option
   )
 
@@ -70,13 +75,14 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
       q.map(_.trim).filter(_.nonEmpty).map(s =>
         fr"(u.name ilike ${Sql.containing(s)} or u.email ilike ${Sql.containing(s)})"
       ),
-      Option.when(!includeDisabled)(fr"not u.disabled")
+      Option.when(!includeDisabled)(UserStore.usable("u"))
     ).flatten
     (fr"""select u.id, u.name, u.email, u.avatar_url, u.is_admin, u.disabled, u.last_login_at,
-                 coalesce((select array_agg(g.name order by g.name) from user_group g join group_member m on m.group_id = g.id where m.user_id = u.id), '{}')
+                 coalesce((select array_agg(g.name order by g.name) from user_group g join group_member m on m.group_id = g.id where m.user_id = u.id), '{}'),
+                 u.idp_revoked_at is not null
           from app_user u""" ++ Sql.whereAnd(where) ++ fr"order by u.name limit $limit")
-      .query[(UUID, String, Option[String], Option[String], Boolean, Boolean, Option[Instant], List[String])]
-      .map((id, n, e, a, ad, d, l, g) => UserDto(id, n, e, a, ad, d, l, g)).to[List]
+      .query[(UUID, String, Option[String], Option[String], Boolean, Boolean, Option[Instant], List[String], Boolean)]
+      .map((id, n, e, a, ad, d, l, g, ir) => UserDto(id, n, e, a, ad, d, l, g, ir)).to[List]
   }
 
   def update(id: UUID, isAdmin: Option[Boolean], disabled: Option[Boolean]): IO[Boolean] = tx {
@@ -89,6 +95,23 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
         else 0.pure[ConnectionIO]
       } yield n > 0
   }
+
+  // ---------------------------------------------------------------- IdP（sruru）で止める・戻す
+
+  /** IdP で止める・戻す SQL（sbirds-lib の IdpRevokeSql）. */
+  private val idp = IdpRevokeSql()
+
+  /**
+   * IdP で止める: 印を付け（付いていれば時刻は変えない）、画面と入口のセッションを消す. 人の API キーは消さず、使うたびに印を見て断る.
+   * 何度呼んでも同じ結果になる. 知らない sub は何もしない.
+   */
+  def idpRevoke(sub: String, reason: String): IO[Unit] = tx(idp.revoke(sub, reason)).void
+
+  /** IdP で止めた印だけを外す（管理者の disabled は変えない）. */
+  def idpRestore(sub: String): IO[Unit] = tx(idp.restore(sub)).void
+
+  /** IdP（sruru）の利用者の sub の一覧（照らし合わせ用. 止めた人も含める. 開発用のログインの人は除く）. */
+  def idpSubs: IO[List[String]] = tx(idp.subs())
 
   // ---------------------------------------------------------------- セッション
 
@@ -115,7 +138,7 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
   def findSession(hash: Array[Byte], now: Instant, gateway: Boolean = false)
     : IO[Option[(User, List[Group], Instant)]] = tx(
     (fr"select" ++ userWithGroups ++ fr""", s.created_at from session s join app_user u on u.id = s.user_id
-      where s.token_hash = $hash and s.expires_at > $now and s.gateway = $gateway and not u.disabled""")
+      where s.token_hash = $hash and s.expires_at > $now and s.gateway = $gateway and""" ++ UserStore.usable("u"))
       .query[(User, List[UUID], List[String], Instant)].option.map(_.map { (u, ids, names, at) =>
         val (user, gs) = withGroups(u, ids, names)
         (user, gs, at)
@@ -196,7 +219,8 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
     tx(
       (fr"select k.id, k.scopes," ++ userWithGroups ++
         fr"""from api_key k join app_user u on u.id = k.user_id
-      where k.key_hash = $hash and k.revoked_at is null and (k.expires_at is null or k.expires_at > $now) and not u.disabled""")
+      where k.key_hash = $hash and k.revoked_at is null and (k.expires_at is null or k.expires_at > $now) and""" ++
+        UserStore.usable("u"))
         .query[(UUID, List[String], User, List[UUID], List[String])].option.flatMap {
           case None => none.pure[ConnectionIO]
           case Some((kid, scopes, u, gids, gnames)) =>
@@ -205,4 +229,10 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
               .update.run.as(Some((user, gs, kid, scopes)))
         }
     )
+}
+
+object UserStore {
+
+  /** 使える利用者か（管理者が無効にしておらず、IdP〈sruru〉でも止めていない）. a は app_user の別名. */
+  def usable(a: String): Fragment = Fragment.const(s"(not $a.disabled and $a.idp_revoked_at is null)")
 }

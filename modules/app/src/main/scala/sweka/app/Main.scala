@@ -12,7 +12,7 @@ import org.http4s.ember.server.EmberServerBuilder
 import sweka.api.*
 import sbirds.auth.{IdpDirectory, OidcClient, OidcConfig}
 import sweka.core.ErrorCode
-import sbirds.http.{Errors, Health, JdkWebSocket, Spa}
+import sbirds.http.{Errors, Health, JdkWebSocket, Spa, UserEventRoutes, UserReconciler}
 import sweka.db.*
 import sbirds.observe.{HttpClientTelemetry, HttpTelemetry, Metrics, RumRoutes, Telemetry}
 
@@ -95,6 +95,9 @@ object Main extends IOApp.Simple {
         _ <- Periodic.run(30.seconds, 30.seconds, ErrorCode.Unexpected)(lock.exclusive("deploy", 25.seconds)(
           deploySvc.advanceAll
         ).void).background
+        // IdP（sruru）で使えなくなった利用者を止める・戻す（知らせの受け口と、取りこぼしの保険の 1 日 1 回の照らし合わせ. OIDC を使うときだけ）
+        idpEvents = new IdpUserEvents(users)
+        _ <- UserReconciler.optional(oidc, http, lock, idpEvents)(users.idpSubs).background
         rest =
           // ロードバランサー用のヘルスチェック。DB（プライマリ）に書けない状態なら 503
           // （例外の文〈接続先のホストなど〉は外に出さず、ログにだけ残す）
@@ -112,7 +115,7 @@ object Main extends IOApp.Simple {
             new AgentRoutes(deploySvc, sess).routes <+>
             hooks.routes <+>
             RumRoutes.routes
-        withMcp = rest <+> new McpRoutes(rest, sess).routes
+        withMcp = UserEventRoutes.optional(oidc, idpEvents) <+> rest <+> new McpRoutes(rest, sess).routes
         all <-
           Resource.eval(cfg.staticDir.traverse(spa(_, cfg.oidc.map(_.issuer), sess.appNames))).map(_.fold(withMcp)(
             withMcp <+> _
@@ -157,7 +160,10 @@ object Main extends IOApp.Simple {
   private def gauges(xa: doobie.Transactor[IO]): Resource[IO, Unit] = {
     def q(sqlText: doobie.Fragment): IO[Long] = sqlText.query[Long].unique.transact(xa)
     List(
-      Metrics.gauge("sweka.users.total", "有効なユーザーの数")(q(sql"select count(*) from app_user where not disabled")),
+      Metrics.gauge(
+        "sweka.users.total",
+        "有効なユーザーの数"
+      )(q(sql"select count(*) from app_user where not disabled and idp_revoked_at is null")),
       Metrics.gauge("sweka.projects.total", "プロジェクトの数")(q(sql"select count(*) from project")),
       Metrics.gauge("sweka.envs.total", "環境の数")(q(sql"select count(*) from env")),
       Metrics.gauge("sweka.envs.failed", "失敗している環境の数")(q(sql"select count(*) from env where status = 'failed'"))

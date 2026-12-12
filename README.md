@@ -210,7 +210,7 @@ sweka を動かす機械には podman が要ります（sweka を動かす利用
 | `RELEASE_BUCKET` | リリースを置く共用の S3 のバケット（既定 `sweka-releases`） |
 | `RELEASE_KEEP` | プロジェクトごとに残すリリースの数（既定 20。どこかの配置先で今使っているものは消さない） |
 | `OUTBOUND_ALLOW_HOSTS`・`OUTBOUND_ALLOW_PRIVATE` | stui への通知で、内側のアドレスに送ってよいホスト（カンマ区切り）・内側のアドレスをすべて許す（`true`。開発用） |
-| `OIDC_ISSUER`・`OIDC_CLIENT_ID`・`OIDC_CLIENT_SECRET` | OIDC の IdP（sruru）。リダイレクト URI は `${PUBLIC_URL}/auth/callback`。`OIDC_GROUPS_CLAIM`（既定 `groups`） |
+| `OIDC_ISSUER`・`OIDC_CLIENT_ID`・`OIDC_CLIENT_SECRET` | OIDC の IdP（sruru）。リダイレクト URI は `${PUBLIC_URL}/auth/callback`。`OIDC_GROUPS_CLAIM`（既定 `groups`）。sruru のアプリの `user_update_uri` に `${PUBLIC_URL}/auth/user-events` を登録すると、sruru で無効にした・外した人は sweka でも自動で止まり（画面・入口のセッションを消し、API キーを断る。デプロイトークンはプロジェクトのものなので止まらない）、sruru で戻すと自動で戻る。1 日 1 回 sruru と照らし合わせる |
 | `ADMIN_GROUPS` | システム管理者にする IdP のグループ（カンマ区切り）。プロジェクトを作れ、すべてのプロジェクトを管理できる |
 | `TIMEZONE` | 新しいユーザーの既定のタイムゾーン（既定 `Asia/Tokyo`） |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`・`OTEL_EXPORTER_OTLP_HEADERS` | skorimako へログ・トレース・メトリクスを送る |

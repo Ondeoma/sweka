@@ -50,13 +50,14 @@ def me(u: UserDto): Boolean = Store.myId.contains(u.id)
       <form class="row" @submit.prevent="loadUsers(s)"><input type="search" v-model="s.q" placeholder="名前・メールで絞り込み" aria-label="名前・メールで絞り込み"><button type="submit">検索</button><span class="muted small">{{ s.users.v.size }} 人</span></form>
       <p class="muted small">ユーザーは初めてログインしたときに作られます。名前とアイコンは、ログインのたびに IdP（{{ AppNames.of("sruru") }}）のものを写します。
         IdP のグループ（ADMIN_GROUPS）に入っている人は、ここでの設定によらず管理者です。
-        システム管理者は、プロジェクトを作る・消すことができ、すべてのプロジェクトで管理者として扱います。退職などで外す人は「無効」にしてください（セッションと APIキーがすぐに使えなくなります）。</p>
+        システム管理者は、プロジェクトを作る・消すことができ、すべてのプロジェクトで管理者として扱います。退職などで外す人は「無効」にしてください（セッションと APIキーがすぐに使えなくなります）。
+        IdP で外した人は自動で止まり（「IdP で停止中」）、IdP で戻すと自動で戻ります。</p>
       <div class="table-wrap">
         <table class="list">
           <thead><tr><th>名前</th><th>メール</th><th>グループ</th><th>最終ログイン</th><th>管理者</th><th>無効</th></tr></thead>
           <tbody>
             <tr v-for="u in s.users" :key="u.id">
-              <td><Avatar :user="Some(Person(u.id.toString, u.name, u.avatarUrl))" :size="22" /> {{ u.name }} <span v-if="me(u)" class="badge">あなた</span></td>
+              <td><Avatar :user="Some(Person(u.id.toString, u.name, u.avatarUrl))" :size="22" /> {{ u.name }} <span v-if="me(u)" class="badge">あなた</span><span v-if="u.idpRevoked" class="badge danger">IdP で停止中</span></td>
               <td class="small">{{ u.email.getOrElse("") }}</td>
               <td class="small">{{ u.groups.mkString(", ") }}</td>
               <td class="small nowrap">{{ u.lastLoginAt.map(Fmt.ago).getOrElse("") }}</td>

@@ -82,7 +82,9 @@ final class ProjectStore(xa: Transactor[IO]) extends TxStore(xa) {
   /** 管理者を置き換える. 知らないユーザー（無効にした人を含む）が含まれていれば false（変えない）. */
   def setAdmins(projectId: UUID, userIds: List[UUID]): IO[Boolean] = tx {
     val ids = userIds.distinct
-    sql"select count(*)::int from app_user where id = any(${ids.toArray}) and not disabled".query[Int].unique.flatMap {
+    (fr"select count(*)::int from app_user u where id = any(${ids.toArray}) and" ++ UserStore.usable("u")).query[
+      Int
+    ].unique.flatMap {
       found =>
         if found != ids.size then false.pure[ConnectionIO]
         else
