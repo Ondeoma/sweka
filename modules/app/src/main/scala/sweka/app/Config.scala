@@ -132,6 +132,12 @@ object Config {
         case (None, None, None) if devLogin => Right(None)
         case _ => Left("OIDC_ISSUER・OIDC_CLIENT_ID・OIDC_CLIENT_SECRET を設定してください（開発中は DEV_LOGIN=true で省略できます）")
       }
+      // 秘密の値（Webhook の秘密・stui の受信 Webhook の URL・環境の乱数）を DB で暗号化する鍵. 開発用のログインのときだけ省ける
+      appSecret <- opt("APP_SECRET") match {
+        case Some(s) => sbirds.auth.SecretBox.checkSecret(s)
+        case None if devLogin => Right("sweka-development-app-secret-0123456789")
+        case None => Left("APP_SECRET（32文字以上の乱数. openssl rand -base64 48 など）を設定してください")
+      }
       preview <- previewConfig(devLogin, dbUrl)
       bucket = opt("RELEASE_BUCKET").getOrElse(ReleaseConfig().bucket)
       _ <- Either.cond(
@@ -169,6 +175,7 @@ object Config {
         staticDir = opt("STATIC_DIR"),
         preview = preview,
         bindHost = bind,
+        appSecret = appSecret,
         release = ReleaseConfig(
           bucket,
           int("RELEASE_KEEP").getOrElse(ReleaseConfig().keep).max(1),

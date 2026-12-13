@@ -33,6 +33,23 @@ trait DbSuite extends CatsEffectSuite {
       if cfg.isEmpty then IO(assume(false, "TEST_DATABASE_URL が未設定")) else body(xaFixture())
     }
 
+  /** 秘密の値の暗号化の鍵（APP_SECRET）. */
+  protected val testSecret = "store-spec-app-secret-0123456789abcdef"
+  protected val testBox = new sbirds.auth.SecretBox(testSecret, "sweka-secret-box:")
+
+  /** 前の形式（v1: 鍵は SHA-256(salt + APP_SECRET)、AAD なし）の暗号文を作る（書き直しを確かめるため）. */
+  protected def v1(plain: String): String = {
+    import javax.crypto.Cipher
+    import javax.crypto.spec.{GCMParameterSpec, SecretKeySpec}
+    val key =
+      java.security.MessageDigest.getInstance("SHA-256").digest(("sweka-secret-box:" + testSecret).getBytes("UTF-8"))
+    val iv = new Array[Byte](12)
+    new java.security.SecureRandom().nextBytes(iv)
+    val c = Cipher.getInstance("AES/GCM/NoPadding")
+    c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, iv))
+    "v1:" + java.util.Base64.getEncoder.encodeToString(iv ++ c.doFinal(plain.getBytes("UTF-8")))
+  }
+
   protected def newUser(users: UserStore, name: String, avatar: Option[String] = None): IO[User] =
     users.upsert(s"test:${UUID.randomUUID()}", name, Some(s"${UUID.randomUUID()}@example.com"), avatar).map(_.get)
 }
@@ -72,7 +89,7 @@ class StoreSpec extends DbSuite {
   private def hash(s: String) = java.security.MessageDigest.getInstance("SHA-256").digest(s.getBytes("UTF-8"))
 
   withDb("プロジェクト: 作った人が管理者になり、同じ名前は作れない. 管理者の置き換えは知らない人を断る") { xa =>
-    val users = new UserStore(xa); val store = new ProjectStore(xa)
+    val users = new UserStore(xa); val store = new ProjectStore(xa, testBox)
     for {
       a <- newUser(users, "作る人")
       b <- newUser(users, "加える人")
@@ -96,8 +113,46 @@ class StoreSpec extends DbSuite {
     }
   }
 
+  withDb("秘密の値: Webhook の秘密・環境の乱数・stui の受信 Webhook の URL は v2 で暗号化して持ち、平文を残さない. 別の行に写すと開けない") {
+    xa =>
+      import doobie.implicits.*
+      import doobie.postgres.implicits.*
+      val users = new UserStore(xa); val store = new ProjectStore(xa, testBox);
+      val deploys = new DeployStore(xa, testBox)
+      val hook = "https://stui.example.com/hooks/secret-token-1"
+      for {
+        u <- newUser(users, "秘密の人")
+        p <- newProject(store, u)
+        q <- newProject(store, u)
+        _ <- store.setHookSecret(p.id, Some("hook-secret-1"))
+        port = 20000 + scala.util.Random.nextInt(10000)
+        envId <- store.createEnv(p.id, "pr-9", port, "env-random-1", "秘密の人", 100000, 5).map(_.toOption.flatten.get)
+        t <- deploys.createTarget(p.id, "staging", false, false, Some(hook)).map(_.get)
+        (hp, he) <- sql"select hook_secret, hook_secret_enc from project where id = ${p.id}"
+          .query[(Option[String], Option[String])].unique.transact(xa)
+        (ep, ee) <- sql"select secret, secret_enc from env where id = $envId"
+          .query[(Option[String], Option[String])].unique.transact(xa)
+        (tp, te) <- sql"select stui_hook, stui_hook_enc from deploy_target where id = ${t.id}"
+          .query[(Option[String], Option[String])].unique.transact(xa)
+        found <- store.findById(p.id)
+        env <- store.envById(envId)
+        target <- deploys.targetById(t.id)
+        // 別のプロジェクトに写した暗号文は開けない（無いものとして扱う）
+        _ <- sql"update project set hook_secret_enc = $he where id = ${q.id}".update.run.transact(xa)
+        copied <- store.findById(q.id)
+      } yield {
+        assertEquals((hp, ep, tp), (None, None, None))
+        List(he, ee, te).foreach(e => assert(e.exists(_.startsWith(testBox.currentPrefix)), e))
+        assert(!te.exists(_.contains("secret-token-1")))
+        assertEquals(found.flatMap(_.hookSecret), Some("hook-secret-1"))
+        assertEquals(env.map(_.secret), Some("env-random-1"))
+        assertEquals(target.flatMap(_.stuiHook), Some(hook))
+        assertEquals(copied.flatMap(_.hookSecret), None)
+      }
+  }
+
   withDb("デプロイトークン: 発行・使用・失効") { xa =>
-    val users = new UserStore(xa); val store = new ProjectStore(xa)
+    val users = new UserStore(xa); val store = new ProjectStore(xa, testBox)
     val now = java.time.Instant.now()
     for {
       u <- newUser(users, "トークンの人")
@@ -119,7 +174,7 @@ class StoreSpec extends DbSuite {
   }
 
   withDb("環境: 作る・状態を変える・名前で引く・使われない環境を探す. 環境が残っているプロジェクトは消せない") { xa =>
-    val users = new UserStore(xa); val store = new ProjectStore(xa)
+    val users = new UserStore(xa); val store = new ProjectStore(xa, testBox)
     val spec = DeploySpec("skea.app.Main", 8090, preview = PreviewSpec(postgres = true))
     for {
       u <- newUser(users, "環境の人")

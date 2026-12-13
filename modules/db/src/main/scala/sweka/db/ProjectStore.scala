@@ -20,25 +20,34 @@ enum EnvLimitHit {
   case Total, Project
 }
 
-/** プロジェクト・管理者・デプロイトークン・環境. */
-final class ProjectStore(xa: Transactor[IO]) extends TxStore(xa) {
+/**
+ * プロジェクト・管理者・デプロイトークン・環境. 秘密の値（Webhook の秘密・環境の乱数）は box で暗号化して持つ（[[Secrets]]）.
+ */
+final class ProjectStore(xa: Transactor[IO], box: sbirds.auth.SecretBox) extends TxStore(xa) {
 
   // ---------------------------------------------------------------- プロジェクト
 
-  private val projectCols = fr"p.id, p.name, p.repo, p.hook_secret, p.created_at"
+  private val projectCols = fr"p.id, p.name, p.repo, p.hook_secret, p.hook_secret_enc, p.created_at"
+
+  private type ProjectRow = (UUID, String, String, Option[String], Option[String], Instant)
+
+  /** Webhook の秘密は開いて渡す（開けなければ無いものとする. 起動のときの書き直しが SBL-9601 で知らせる）. */
+  private def toProject(r: ProjectRow): Project =
+    Project(r._1, r._2, r._3, box.reveal(r._5, r._4, Secrets.ProjectHook.context(r._1)), r._6)
 
   def create(name: String, repo: String, creator: UUID): IO[Option[Project]] = tx {
     val id = UUID.randomUUID()
     sql"""insert into project (id, name, repo, created_by) values ($id, $name, $repo, $creator)
-          on conflict (name) do nothing returning id, name, repo, hook_secret, created_at""".query[Project].option
+          on conflict (name) do nothing returning id, name, repo, hook_secret, hook_secret_enc, created_at"""
+      .query[ProjectRow].map(toProject).option
       .flatTap(_.traverse_(_ => sql"insert into project_admin (project_id, user_id) values ($id, $creator)".update.run))
   }
 
   def find(name: String): IO[Option[Project]] =
-    tx((fr"select" ++ projectCols ++ fr"from project p where p.name = $name").query[Project].option)
+    tx((fr"select" ++ projectCols ++ fr"from project p where p.name = $name").query[ProjectRow].map(toProject).option)
 
   def findById(id: UUID): IO[Option[Project]] =
-    tx((fr"select" ++ projectCols ++ fr"from project p where p.id = $id").query[Project].option)
+    tx((fr"select" ++ projectCols ++ fr"from project p where p.id = $id").query[ProjectRow].map(toProject).option)
 
   /** 一覧（名前の順）. 見ている人が管理者か・環境の数・承認待ちのデプロイの数も. */
   def list(viewer: UUID): IO[List[(Project, Boolean, Int, Int)]] = tx(
@@ -46,14 +55,18 @@ final class ProjectStore(xa: Transactor[IO]) extends TxStore(xa) {
       fr""", exists (select 1 from project_admin a where a.project_id = p.id and a.user_id = $viewer),
            (select count(*)::int from env e where e.project_id = p.id),
            (select count(*)::int from deployment d where d.project_id = p.id and d.status = 'pending')
-          from project p order by p.name""").query[(Project, Boolean, Int, Int)].to[List]
+          from project p order by p.name""").query[(ProjectRow, Boolean, Int, Int)]
+      .map((p, a, e, d) => (toProject(p), a, e, d)).to[List]
   )
 
   def setRepo(id: UUID, repo: String): IO[Unit] =
     tx(sql"update project set repo = $repo where id = $id".update.run.void)
 
-  def setHookSecret(id: UUID, secret: Option[String]): IO[Unit] =
-    tx(sql"update project set hook_secret = $secret where id = $id".update.run.void)
+  /** Webhook の秘密を変える（暗号化して持つ. None で消す）. */
+  def setHookSecret(id: UUID, secret: Option[String]): IO[Unit] = {
+    val enc = secret.map(box.encrypt(_, Secrets.ProjectHook.context(id)))
+    tx(sql"update project set hook_secret = null, hook_secret_enc = $enc where id = $id".update.run.void)
+  }
 
   /** 消す（環境が残っていれば false）. */
   def delete(id: UUID): IO[Boolean] = tx(
@@ -170,7 +183,7 @@ final class ProjectStore(xa: Transactor[IO]) extends TxStore(xa) {
   // ---------------------------------------------------------------- 環境
 
   private val envCols =
-    fr"""e.id, e.project_id, p.name, e.name, e.status, e.host_port, e.secret, e.version, e.sha, e.ref,
+    fr"""e.id, e.project_id, p.name, e.name, e.status, e.host_port, e.secret, e.secret_enc, e.version, e.sha, e.ref,
     e.message, e.spec, e.created_at, e.deployed_at, e.last_access_at"""
 
   private type EnvRow = (
@@ -180,7 +193,8 @@ final class ProjectStore(xa: Transactor[IO]) extends TxStore(xa) {
     String,
     String,
     Int,
-    String,
+    Option[String],
+    Option[String],
     Option[String],
     Option[String],
     Option[String],
@@ -191,6 +205,7 @@ final class ProjectStore(xa: Transactor[IO]) extends TxStore(xa) {
     Option[Instant]
   )
 
+  /** 環境の乱数は開いて渡す（開けなければ環境を扱えないので失敗にする. 起動のときの書き直しも SBL-9601 で知らせる）. */
   private def toEnv(r: EnvRow): Env =
     Env(
       r._1,
@@ -199,15 +214,17 @@ final class ProjectStore(xa: Transactor[IO]) extends TxStore(xa) {
       r._4,
       r._5,
       r._6,
-      r._7,
-      r._8,
+      box.reveal(r._8, r._7, Secrets.EnvSecret.context(r._1)).getOrElse(
+        throw new IllegalStateException(s"環境の乱数を読めません（env.secret_enc:${r._1}. APP_SECRET を確かめてください）")
+      ),
       r._9,
       r._10,
       r._11,
-      r._12.flatMap(_.as[DeploySpec].toOption),
-      r._13,
+      r._12,
+      r._13.flatMap(_.as[DeploySpec].toOption),
       r._14,
-      r._15
+      r._15,
+      r._16
     )
 
   private def envQuery(where: Fragment): Query0[Env] =
@@ -247,8 +264,10 @@ final class ProjectStore(xa: Transactor[IO]) extends TxStore(xa) {
           case (all, _) if all >= maxTotal => EnvLimitHit.Total.asLeft[Option[UUID]].pure[ConnectionIO]
           case (_, mine) if mine >= maxPerProject => EnvLimitHit.Project.asLeft[Option[UUID]].pure[ConnectionIO]
           case _ =>
-            sql"""insert into env (id, project_id, name, status, host_port, secret, created_by)
-                values (${UUID.randomUUID()}, $projectId, $name, ${EnvStatus.Deploying}, $hostPort, $secret, $by)
+            val id = UUID.randomUUID()
+            val enc = box.encrypt(secret, Secrets.EnvSecret.context(id))
+            sql"""insert into env (id, project_id, name, status, host_port, secret_enc, created_by)
+                values ($id, $projectId, $name, ${EnvStatus.Deploying}, $hostPort, $enc, $by)
                 on conflict (project_id, name) do nothing returning id""".query[UUID].option.map(_.asRight)
         }
   )

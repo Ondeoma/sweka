@@ -215,6 +215,10 @@ API の一覧は README の「API」を正とする。ここでは決まりだ�
   （`SWEKA-1020`）。Origin を付けない curl などで、盗まれた Cookie だけを使って承認などをさせないため。
 - 承認の設定を弱める変更（承認・2 人の目を外す）・配置先の削除・プロジェクトの管理者とシステム管理者の付け外しは、画面のセッションからだけ（`SWEKA-1022`）、
   かつログインから 15 分以内（`SWEKA-1026`。画面はログインし直すかを尋ねる）。漏れた API キーや、離席中の画面から承認の守りを外させないため。
+- 秘密の値（Webhook の秘密 `project.hook_secret_enc`・stui の受信 Webhook の URL `deploy_target.stui_hook_enc`・環境の乱数 `env.secret_enc`）は、
+  sbirds-lib の `SecretBox`（v2. 鍵は `APP_SECRET`、前の鍵は `APP_SECRET_PREVIOUS`）でストアが暗号化して持ち、表・列・行の ID を文脈（AAD）にする
+  （ほかの行に写した暗号文は開けない. `sweka.db.Secrets`）。stui の受信 Webhook の URL は `https://ホスト/…末尾 4 文字` に伏せて返し、
+  伏せたまま保存されたら今の URL のままにする。起動のときに 1 台だけが、平文の値を暗号化して移し、前の形式・前の鍵の値を書き直す（lib の `SecretRewrap`. 列は `StoredSecrets`）。
 - https では本体のセッションの Cookie を `__Host-sweka_session`、ログインの途中の Cookie を `__Host-sweka_login_state` にする（環境のアプリが親ドメインに置く Cookie で上書きさせない）。
 
 ### 後始末
@@ -228,7 +232,6 @@ API の一覧は README の「API」を正とする。ここでは決まりだ�
 
 - 外向きの通信を sweka 自身が絞ること（ホストのファイアウォールに任せ、sweka は絞られていることを確かめるだけ）。
 - 複数のノードで動かすこと（環境ごとのロックは 1 つの sweka の中だけ）。
-- stui の Webhook の URL・Webhook の秘密を DB で暗号化すること（sbirds-lib の暗号化の部品に任せる）。
 - WebSocket のサブプロトコル。
 
 ## 13. デプロイの窓口（ステージング・本番）

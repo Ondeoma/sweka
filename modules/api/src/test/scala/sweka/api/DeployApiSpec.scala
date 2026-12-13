@@ -358,7 +358,7 @@ class DeployApiSpec extends ApiFixtures {
         t.hcursor.downField("nodes").as[List[Json]].map(_.map(n => str(n, "current", "id"))),
         Right(List(id1, id1))
       )
-      assertEquals(t.hcursor.get[String]("stuiHook"), Right("stui.example.com")) // URL（鍵）そのものは返さない
+      assertEquals(t.hcursor.get[String]("stuiHook"), Right("https://stui.example.com/…/abc")) // URL（鍵）そのものは返さない
       assertEquals(agentAsApi._1, Status.Unauthorized)
       assertEquals(tokenAsAgent._1, Status.Unauthorized)
       assertEquals((str(reverting, "status"), reverting.hcursor.get[Boolean]("rollback")), ("running", Right(true)))
@@ -420,5 +420,71 @@ class DeployApiSpec extends ApiFixtures {
       assertEquals(app.mounts, List(s"$vol:/app:ro"))
       assert(e.podman.imported.containsKey(vol))
     }
+  }
+
+  withDb("秘密の値: 配置先の stui の URL は伏せて返し、伏せたまま保存すると今の URL のまま. 起動のときに平文・v1 の値を v2 にし、同じ値として使う") {
+    xa =>
+      import doobie.implicits.*
+      import doobie.postgres.implicits.*
+      val hook = "https://stui.example.com/hooks/tok-12345678"
+      val masked = "https://stui.example.com/…5678"
+      def encOf(table: String, col: String, id: java.util.UUID): IO[Option[String]] =
+        (doobie.Fragment.const(s"select $col from $table") ++ fr"where id = $id").query[Option[String]].unique.transact(
+          xa
+        )
+      for {
+        e <- env(xa)
+        root <- admin(e, "秘密を移す人")
+        (p, token) <- setup(e, root)
+        cookie <- session(e, root)
+        _ <- target(e, p, cookie, "staging", List("app1"), Json.obj("stuiHook" -> hook.asJson))
+        proj <- e.projects.find(p).map(_.get)
+        t <- e.deploys.target(proj.id, "staging").map(_.get)
+        listed <- call(e, Method.GET, s"/api/projects/$p/targets", token)
+        patched <- callAsSession(
+          e,
+          Method.PATCH,
+          s"/api/projects/$p/targets/staging",
+          cookie,
+          Some(Json.obj("stuiHook" -> masked.asJson))
+        )
+        kept <- e.deploys.targetById(t.id).map(_.flatMap(_.stuiHook))
+        // 前の形にする: プロジェクトの秘密と環境の乱数は平文、配置先の URL は v1
+        envId <- e.projects.createEnv(proj.id, "pr-old", 30000 + scala.util.Random.nextInt(10000), "x", "人", 100000, 5)
+          .map(_.toOption.flatten.get)
+        _ <- sql"update project set hook_secret = 'plain-hook', hook_secret_enc = null where id = ${proj.id}".update.run
+          .transact(xa)
+        _ <- sql"update env set secret = 'plain-random', secret_enc = null where id = $envId".update.run.transact(xa)
+        _ <- sql"update deploy_target set stui_hook = null, stui_hook_enc = ${v1(hook)} where id = ${t.id}".update.run
+          .transact(xa)
+        lock = new sbirds.db.JobLock(xa, "secret-test")
+        _ <- StoredSecrets.run(xa, lock, testBox)
+        encs <- List(
+          ("project", "hook_secret_enc", proj.id),
+          ("env", "secret_enc", envId),
+          ("deploy_target", "stui_hook_enc", t.id)
+        )
+          .traverse(encOf.tupled)
+        plains <- List(("project", "hook_secret", proj.id), ("env", "secret", envId)).traverse(encOf.tupled)
+        found <- e.projects.findById(proj.id)
+        envRow <- e.projects.envById(envId)
+        target2 <- e.deploys.targetById(t.id)
+        // 何度動かしても同じ
+        _ <- StoredSecrets.run(xa, lock, testBox)
+        again <- encOf("deploy_target", "stui_hook_enc", t.id)
+      } yield {
+        assertEquals(
+          listed._2.asArray.flatMap(_.headOption).map(_.hcursor.get[String]("stuiHook")),
+          Some(Right(masked))
+        )
+        assertEquals(patched._1, Status.Ok)
+        assertEquals(kept, Some(hook))
+        encs.foreach(x => assert(x.exists(_.startsWith(testBox.currentPrefix)), x))
+        assertEquals(plains, List(None, None))
+        assertEquals(found.flatMap(_.hookSecret), Some("plain-hook"))
+        assertEquals(envRow.map(_.secret), Some("plain-random"))
+        assertEquals(target2.flatMap(_.stuiHook), Some(hook))
+        assertEquals(again, encs(2))
+      }
   }
 }

@@ -176,7 +176,7 @@ final case class NodeDto(id: UUID,
 
 /**
  * 配置先（staging・production など）. requiresApproval は承認が要るか、twoPerson は依頼した人以外の承認を求めるか（2 人の目）.
- * stuiHook は stui の受信 Webhook の URL のホスト（設定したときだけ. URL そのものは鍵なので返さない）.
+ * stuiHook は stui の受信 Webhook の URL を伏せたもの（`https://ホスト/…末尾 4 文字`. 設定したときだけ. URL そのものは鍵なので返さない）.
  * current は最後に成功したデプロイのリリース.
  */
 final case class TargetDto(id: UUID,

@@ -14,3 +14,11 @@ object ApiKeys extends sbirds.auth.ApiKeys("sweka_") {
 
   override def looksLike(s: String): Boolean = super.looksLike(s) && !other(s)
 }
+
+/** sweka の秘密の値の暗号化（鍵の salt は sweka 固有. 変えると保存済みの値を復号できなくなる. 列ごとの文脈は sweka.db.Secrets）. */
+object SecretBox {
+  def apply(secret: String, previous: List[String] = Nil): sbirds.auth.SecretBox =
+    new sbirds.auth.SecretBox(secret, "sweka-secret-box:", previous)
+}
+
+type SecretBox = sbirds.auth.SecretBox

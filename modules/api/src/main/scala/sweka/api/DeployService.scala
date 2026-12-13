@@ -33,9 +33,6 @@ final class DeployService(projects: ProjectService,
 
   // ---------------------------------------------------------------- 配置先
 
-  private def hostOf(url: String): Option[String] =
-    scala.util.Try(java.net.URI.create(url)).toOption.flatMap(u => Option(u.getHost))
-
   def targets(p: Project): IO[List[TargetDto]] =
     for {
       ts <- deploys.targets(p.id)
@@ -47,7 +44,7 @@ final class DeployService(projects: ProjectService,
         t.name,
         t.requiresApproval,
         t.twoPerson,
-        t.stuiHook.flatMap(hostOf),
+        t.stuiHook.map(sbirds.auth.SecretBox.maskUrl),
         ns.getOrElse(t.id, Nil),
         cur.get(t.id),
         t.createdAt
@@ -72,7 +69,7 @@ final class DeployService(projects: ProjectService,
             t.name,
             t.requiresApproval,
             t.twoPerson,
-            t.stuiHook.flatMap(hostOf),
+            t.stuiHook.map(sbirds.auth.SecretBox.maskUrl),
             ns.getOrElse(t.id, Nil),
             cur.get(t.id),
             t.createdAt
@@ -80,9 +77,9 @@ final class DeployService(projects: ProjectService,
         )
     }
 
-  /** stui の受信 Webhook の URL（空文字は外す）. Left は誤り. */
+  /** stui の受信 Webhook の URL（空文字は外す. 伏せた URL のままなら今の URL のまま）. Left は誤り. */
   private def hookOf(v: Option[String], current: Option[String]): Either[AppError, Option[String]] =
-    v.map(_.trim) match {
+    v.map(_.trim).map(u => current.fold(u)(sbirds.auth.SecretBox.unmaskUrl(u, _))) match {
       case None => Right(current)
       case Some("") => Right(None)
       case Some(u) if u.length <= 500 && StuiClient.isHookUrl(u) => Right(Some(u))

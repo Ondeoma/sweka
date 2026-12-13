@@ -33,8 +33,8 @@ final case class DeploymentRow(d: Deployment,
 /** 手順の行（ノードの名前・時刻つき）. */
 final case class StepRow(step: Step, node: String, startedAt: Option[Instant], finishedAt: Option[Instant])
 
-/** リリース・配置先・ノード・デプロイ（デプロイの窓口）. */
-final class DeployStore(xa: Transactor[IO]) extends TxStore(xa) {
+/** リリース・配置先・ノード・デプロイ（デプロイの窓口）. 配置先の stui の受信 Webhook の URL は box で暗号化して持つ（[[Secrets]]）. */
+final class DeployStore(xa: Transactor[IO], box: sbirds.auth.SecretBox) extends TxStore(xa) {
 
   // ---------------------------------------------------------------- リリース
 
@@ -122,19 +122,33 @@ final class DeployStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   // ---------------------------------------------------------------- 配置先
 
-  private val targetCols = fr"t.id, t.project_id, t.name, t.requires_approval, t.two_person, t.stui_hook, t.created_at"
+  private val targetCols =
+    fr"t.id, t.project_id, t.name, t.requires_approval, t.two_person, t.stui_hook, t.stui_hook_enc, t.created_at"
+
+  private type TargetRow = (UUID, UUID, String, Boolean, Boolean, Option[String], Option[String], Instant)
+
+  /** stui の受信 Webhook の URL は開いて渡す（開けなければ無いものとする. 起動のときの書き直しが SBL-9601 で知らせる）. */
+  private def toTarget(r: TargetRow): Target =
+    Target(r._1, r._2, r._3, r._4, r._5, box.reveal(r._7, r._6, Secrets.TargetHook.context(r._1)), r._8)
+
+  private def hookEnc(id: UUID, hook: Option[String]): Option[String] =
+    hook.map(box.encrypt(_, Secrets.TargetHook.context(id)))
 
   def createTarget(projectId: UUID, name: String, approval: Boolean, twoPerson: Boolean, hook: Option[String])
-    : IO[Option[Target]] = tx(
-    sql"""insert into deploy_target (id, project_id, name, requires_approval, two_person, stui_hook)
-          values (${UUID.randomUUID()}, $projectId, $name, $approval, $twoPerson, $hook)
-          on conflict (project_id, name) do nothing
-          returning id, project_id, name, requires_approval, two_person, stui_hook, created_at""".query[Target].option
-  )
+    : IO[Option[Target]] = {
+    val id = UUID.randomUUID()
+    tx(
+      sql"""insert into deploy_target (id, project_id, name, requires_approval, two_person, stui_hook_enc)
+            values ($id, $projectId, $name, $approval, $twoPerson, ${hookEnc(id, hook)})
+            on conflict (project_id, name) do nothing
+            returning id, project_id, name, requires_approval, two_person, stui_hook, stui_hook_enc, created_at"""
+        .query[TargetRow].map(toTarget).option
+    )
+  }
 
   def updateTarget(id: UUID, approval: Boolean, twoPerson: Boolean, hook: Option[String]): IO[Unit] = tx(
-    sql"""update deploy_target set requires_approval = $approval, two_person = $twoPerson, stui_hook = $hook
-          where id = $id""".update.run.void
+    sql"""update deploy_target set requires_approval = $approval, two_person = $twoPerson, stui_hook = null,
+          stui_hook_enc = ${hookEnc(id, hook)} where id = $id""".update.run.void
   )
 
   /** 消す（終わっていないデプロイがあれば false）. */
@@ -148,21 +162,21 @@ final class DeployStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   def target(projectId: UUID, name: String): IO[Option[Target]] =
     tx((fr"select" ++ targetCols ++ fr"from deploy_target t where t.project_id = $projectId and t.name = $name")
-      .query[Target].option)
+      .query[TargetRow].map(toTarget).option)
 
   def targetById(id: UUID): IO[Option[Target]] =
-    tx((fr"select" ++ targetCols ++ fr"from deploy_target t where t.id = $id").query[Target].option)
+    tx((fr"select" ++ targetCols ++ fr"from deploy_target t where t.id = $id").query[TargetRow].map(toTarget).option)
 
   /** ID の配置先（まとめて読む）. */
   def targetsById(ids: List[UUID]): IO[Map[UUID, Target]] =
     ids.distinct.toNel.fold(IO.pure(Map.empty[UUID, Target]))(nel =>
       tx((fr"select" ++ targetCols ++ fr"from deploy_target t where" ++ Fragments.in(fr"t.id", nel))
-        .query[Target].to[List].map(_.map(t => t.id -> t).toMap))
+        .query[TargetRow].map(toTarget).to[List].map(_.map(t => t.id -> t).toMap))
     )
 
   def targets(projectId: UUID): IO[List[Target]] =
     tx((fr"select" ++ targetCols ++ fr"from deploy_target t where t.project_id = $projectId order by t.name")
-      .query[Target].to[List])
+      .query[TargetRow].map(toTarget).to[List])
 
   def countTargets(projectId: UUID): IO[Int] =
     tx(sql"select count(*)::int from deploy_target where project_id = $projectId".query[Int].unique)

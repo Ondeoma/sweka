@@ -11,6 +11,7 @@ import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import sweka.api.*
 import sbirds.auth.{IdpDirectory, OidcClient, OidcConfig}
+import sweka.auth.SecretBox
 import sweka.core.ErrorCode
 import sbirds.http.{Errors, Health, JdkWebSocket, Spa, UserEventRoutes, UserReconciler}
 import sweka.db.*
@@ -28,7 +29,8 @@ final case class AppConfig(port: Int,
                            outbound: sbirds.net.NetGuard.Policy,
                            podman: List[String],
                            nodeId: String,
-                           bindHost: com.comcast.ip4s.Host)
+                           bindHost: com.comcast.ip4s.Host,
+                           appSecret: String)
 
 object Main extends IOApp.Simple {
 
@@ -60,10 +62,13 @@ object Main extends IOApp.Simple {
         outHttp <- sbirds.net.NetGuard.client(cfg.outbound).map(HttpClientTelemetry(_))
         buckets <- cfg.preview.s3.fold(Resource.pure[IO, Buckets](Buckets.none))(Buckets.s3)
         users = new UserStore(xa)
-        projects = new ProjectStore(xa)
-        deployStore = new DeployStore(xa)
+        box = SecretBox(cfg.appSecret, sbirds.auth.SecretBox.previous(sys.env.get("APP_SECRET_PREVIOUS")))
+        projects = new ProjectStore(xa, box)
+        deployStore = new DeployStore(xa, box)
         activity = new ActivityStore(xa)
         lock = new JobLock(xa, cfg.nodeId)
+        // 保存した秘密の値を今の形にする（平文の値を暗号化して移し、前の形式・前の鍵の値を書き直す. 1 台だけ）
+        _ <- StoredSecrets.run(xa, lock, box).background
         oidc <- Resource.eval(cfg.oidc.traverse(OidcClient.create(_, http)))
         sess = new SessionAuth(users, projects, cfg.api)
         locks <- Resource.eval(EnvLocks.create)

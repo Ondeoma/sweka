@@ -135,8 +135,8 @@ trait ApiFixtures extends DbSuite {
                     previewKey: Option[(String, String)] = Some(("preview-key", "preview-secret")),
                     shareS3Key: Boolean = false,
                     reach: Option[Boolean] = Some(false)): IO[TestEnv] = {
-    val users = new UserStore(xa); val projects = new ProjectStore(xa); val activity = new ActivityStore(xa)
-    val deploys = new DeployStore(xa)
+    val users = new UserStore(xa); val projects = new ProjectStore(xa, testBox); val activity = new ActivityStore(xa)
+    val deploys = new DeployStore(xa, testBox)
     val sess = new SessionAuth(users, projects, cfg)
     val podman = new FakePodman(failApp, reach); val buckets = new FakeBuckets; val notifier = new FakeNotifier
     val work = Files.createTempDirectory("sweka-test")

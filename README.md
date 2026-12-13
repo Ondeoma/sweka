@@ -181,6 +181,8 @@ sweka を動かす機械には podman が要ります（sweka を動かす利用
 |---|---|
 | `DATABASE_URL`・`DATABASE_USER`・`DATABASE_PASSWORD` | PostgreSQL（必須）。`DATABASE_POOL_SIZE`（既定 10） |
 | `PUBLIC_URL` | 利用者から見た URL（必須。例: `https://sweka.example.com`） |
+| `APP_SECRET` | 秘密の値（Webhook の秘密・stui の受信 Webhook の URL・環境の乱数）を DB で暗号化する鍵（必須。32文字以上の乱数。`openssl rand -base64 48` など。開発用のログインのときだけ省ける） |
+| `APP_SECRET_PREVIOUS` | 前の `APP_SECRET`（入れ替えのときだけ。カンマ区切りで複数可）。読むときだけ使い、起動のときに今の鍵で書き直す。ログに `[secret-rewrap]` が出て書き直しが済んだら外す |
 | `PREVIEW_DOMAIN` | 環境のホスト名の親（必須。例: `pv.example.com`。開発は `localhost`） |
 | `PREVIEW_SCHEME` | 環境の URL の scheme（既定 `https`。`http` は開発用のログインか localhost のときだけ） |
 | `PREVIEW_PORT` | 環境の URL に付けるポート（既定なし。`PREVIEW_DOMAIN=localhost` なら `HTTP_PORT`） |
