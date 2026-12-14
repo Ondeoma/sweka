@@ -1,37 +1,13 @@
 package sweka.db
 
-import sbirds.db.*
 import cats.effect.*
 import cats.syntax.all.*
-import munit.CatsEffectSuite
 import sweka.core.*
 
 import java.util.UUID
 
-/** DB を使うテストの共通部分。TEST_DATABASE_URL がなければ飛ばす（例: jdbc:postgresql://localhost:54470/sweka_test）。 */
-trait DbSuite extends CatsEffectSuite {
-
-  private val cfg: Option[DbConfig] = sys.env.get("TEST_DATABASE_URL").map(url =>
-    DbConfig(
-      url,
-      sys.env.getOrElse("TEST_DATABASE_USER", "sweka"),
-      sys.env.getOrElse("TEST_DATABASE_PASSWORD", "sweka")
-    )
-  )
-
-  private val xaFixture = ResourceSuiteLocalFixture(
-    "xa",
-    cfg.fold(Resource.eval(IO.raiseError[doobie.Transactor[IO]](new RuntimeException("no db"))))(c =>
-      Resource.eval(Database.migrate(c)) *> Database.transactor(c)
-    )
-  )
-
-  override def munitFixtures = if cfg.isDefined then List(xaFixture) else Nil
-
-  protected def withDb(name: String)(body: doobie.Transactor[IO] => IO[Unit]): Unit =
-    test(name) {
-      if cfg.isEmpty then IO(assume(false, "TEST_DATABASE_URL が未設定")) else body(xaFixture())
-    }
+/** DB を使うテストの共通部分（TEST_DATABASE_URL の読み取り・マイグレーションは sbirds-lib の testkit）。 */
+abstract class DbSuite extends sbirds.testkit.DbSuite("sweka") {
 
   /** 秘密の値の暗号化の鍵（APP_SECRET）. */
   protected val testSecret = "store-spec-app-secret-0123456789abcdef"

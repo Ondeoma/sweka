@@ -19,7 +19,7 @@ val otelInstV = "2.33.1-alpha"
 lazy val sbirdsLib = sys.env
   .get("SBIRDS_LIB")
   .map(p => file(p).getCanonicalFile.toURI)
-  .getOrElse(uri("https://github.com/Ondeoma/sbirds-lib.git#v0.5.29"))
+  .getOrElse(uri("https://github.com/Ondeoma/sbirds-lib.git#v0.5.30"))
 lazy val libSharedJVM = ProjectRef(sbirdsLib, "sharedJVM")
 lazy val libSharedJS = ProjectRef(sbirdsLib, "sharedJS")
 lazy val libObserve = ProjectRef(sbirdsLib, "observe")
@@ -27,6 +27,7 @@ lazy val libAuth = ProjectRef(sbirdsLib, "auth")
 lazy val libHttp = ProjectRef(sbirdsLib, "http")
 lazy val libWeb = ProjectRef(sbirdsLib, "web")
 lazy val libDb = ProjectRef(sbirdsLib, "db")
+lazy val libTestkit = ProjectRef(sbirdsLib, "testkit")
 lazy val libMcp = ProjectRef(sbirdsLib, "mcp")
 lazy val libStorage = ProjectRef(sbirdsLib, "storage")
 lazy val libLinks = ProjectRef(sbirdsLib, "links")
@@ -79,7 +80,7 @@ lazy val core = (project in file("modules/core"))
 
 lazy val db = (project in file("modules/db"))
   // 秘密の値（Webhook の秘密・受信 Webhook の URL・環境の乱数）は、ストアが lib の SecretBox で暗号化して持つ
-  .dependsOn(core, libObserve, libDb, libAuth)
+  .dependsOn(core, libObserve, libDb, libAuth, libTestkit % Test)
   .settings(commonTest)
   .settings(
     libraryDependencies ++= Seq(
