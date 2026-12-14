@@ -16,7 +16,7 @@ import java.util.UUID
  * ユーザー・グループ・セッション・ログイン途中の状態・APIキー。
  * 読み出した User.disabled は「使えない人か」（管理者が無効にした、または IdP〈sruru〉で止めた. UserStore.usable）。
  */
-final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
+final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
 
   private val userCols =
     fr"u.id, u.sub, u.name, u.email, u.avatar_url, u.is_admin, not" ++ UserStore.usable("u") ++ fr", u.timezone"
@@ -124,8 +124,7 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
                     expires: Instant,
                     claims: Option[String] = None,
                     gateway: Boolean = false): IO[Unit] = tx(
-    sql"""insert into session (token_hash, user_id, expires_at, sso_claims, gateway)
-          values ($hash, $userId, $expires, $claims, $gateway)""".update.run.void
+    sessions.create(hash, userId, expires, claims, List("gateway" -> fr0"$gateway"))
   )
 
   /** ユーザーと所属するグループを1回で読む列（u は app_user。グループは名前の順）。 */
@@ -140,32 +139,28 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
   /** 有効なセッションの持ち主・グループと、作った時刻（ログインした時刻）. gateway は入口のセッションを探すか. */
   def findSession(hash: Array[Byte], now: Instant, gateway: Boolean = false)
     : IO[Option[(User, List[Group], Instant)]] = tx(
-    (fr"select" ++ userWithGroups ++ fr""", s.created_at from session s join app_user u on u.id = s.user_id
-      where s.token_hash = $hash and s.expires_at > $now and s.gateway = $gateway and""" ++ UserStore.usable("u"))
-      .query[(User, List[UUID], List[String], Instant)].option.map(_.map { (u, ids, names, at) =>
-        val (user, gs) = withGroups(u, ids, names)
-        (user, gs, at)
-      })
+    sessions.owner[(User, List[UUID], List[String], Instant)](
+      hash,
+      now,
+      userWithGroups ++ fr", s.created_at",
+      Some(fr"s.gateway = $gateway and" ++ UserStore.usable("u"))
+    ).map(_.map { (u, ids, names, at) =>
+      val (user, gs) = withGroups(u, ids, names)
+      (user, gs, at)
+    })
   )
-
-  /** セッションに持った IdP の項目（sso_claims. OIDC でログインしたとき. 前の版では ID トークンそのもの）. */
-  def sessionClaims(hash: Array[Byte]): IO[Option[String]] =
-    tx(sql"select coalesce(sso_claims, id_token) from session where token_hash = $hash".query[Option[
-      String
-    ]].option.map(_.flatten))
 
   /**
    * セッションを消す.
    * その人の入口のセッション（環境のホストの Cookie）もまとめて消す（本体でログアウトしたら、環境も開けなくなるように）.
    */
-  def deleteSession(hash: Array[Byte]): IO[Unit] = tx(
+  override def deleteSession(hash: Array[Byte]): IO[Unit] = tx(
     sql"delete from session where token_hash = $hash and not gateway returning user_id".query[UUID].option.flatMap {
       _.traverse_(uid => sql"delete from session where user_id = $uid and gateway".update.run)
     }
   )
 
-  def purgeExpired(now: Instant): IO[Unit] = tx(sql"delete from session where expires_at < $now".update.run *>
-    sql"delete from login_state where created_at < now() - interval '1 hour'".update.run *>
+  def purgeExpired(now: Instant): IO[Unit] = tx(sessions.purge(now) *>
     sql"delete from gateway_code where expires_at < $now".update.run.void)
 
   // ---------------------------------------------------------------- 入口のログインの受け渡し
@@ -178,18 +173,6 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
   def takeGatewayCode(hash: Array[Byte], host: String, now: Instant): IO[Option[UUID]] = tx(
     sql"delete from gateway_code where code_hash = $hash returning user_id, host, expires_at"
       .query[(UUID, String, Instant)].option.map(_.collect { case (u, h, e) if h == host && e.isAfter(now) => u })
-  )
-
-  // ---------------------------------------------------------------- ログイン途中の状態（OIDC）
-
-  def saveLoginState(state: String, verifier: String, nonce: String, returnTo: String): IO[Unit] = tx(
-    sql"insert into login_state (state, verifier, nonce, return_to) values ($state, $verifier, $nonce, $returnTo)".update.run.void
-  )
-
-  /** 取り出して消す（1回だけ使える）。 */
-  def takeLoginState(state: String): IO[Option[(String, String, String)]] = tx(
-    sql"""delete from login_state where state = $state and created_at > now() - interval '15 minutes'
-          returning verifier, nonce, return_to""".query[(String, String, String)].option
   )
 
   // ---------------------------------------------------------------- APIキー

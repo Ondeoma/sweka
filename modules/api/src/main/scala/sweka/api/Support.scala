@@ -12,7 +12,7 @@ final case class ApiConfig(adminGroups: Set[String],
                            sessionTtl: FiniteDuration = 14.days,
                            cookieName: String = "sweka_session",
                            devLogin: Boolean = false,
-                           timezone: String = "Asia/Tokyo",
+                           timezone: String = sbirds.http.TimeZones.Default,
                            version: String = "0.1.0",
                            rateLimit: RateLimitConfig = RateLimitConfig()) {
 
@@ -113,7 +113,7 @@ object PreviewConfig {
 final case class ReleaseConfig(bucket: String = "sweka-releases", keep: Int = 20, maxBytes: Long = 512L * 1024 * 1024)
 
 /** 失敗（利用者に見せる AppError）か結果. サービスの操作の戻り値. */
-type Res[A] = IO[Either[AppError, A]]
+type Res[A] = sbirds.http.Res[A]
 
 object Res {
 

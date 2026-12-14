@@ -4,8 +4,7 @@ import cats.effect.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import sweka.core.*
-import sbirds.http.{Errors, RouteHelpers}
-import sbirds.shared.AppError
+import sbirds.http.RouteHelpers
 
 /**
  * *Routes に共通の補助（エラー応答・認証）。本文・クエリ・パスの UUID・302 は sbirds.http.RouteHelpers。
@@ -25,17 +24,6 @@ trait RouteSupport extends RouteHelpers {
       case Left(e) => err(ErrorCode.RequestBodyInvalid, s"リクエストの内容が正しくありません${RouteSupport.where(e)}")
     }
 
-  /** エラーの応答（コード付きでログに出る）. detail を省くとコードの既定の文言. */
-  protected def err(code: ErrorCode, detail: String | Null = null): IO[Response[IO]] =
-    Errors.respond(AppError(code, Option(detail)))
-
-  protected def fail(e: AppError): IO[Response[IO]] = Errors.respond(e)
-
-  /** 結果が Right なら f、Left なら失敗の応答。 */
-  protected def respond[A](r: Res[A])(f: A => IO[Response[IO]]): IO[Response[IO]] = r.flatMap(_.fold(fail, f))
-
-  protected def okJson[A: io.circe.Encoder](r: Res[A]): IO[Response[IO]] = respond(r)(a => Ok(a))
-
   /** ログインしていなければ 401。更新系の要求を read スコープのキーで送ったら 403。 */
   protected def authed(req: Request[IO])(f: AuthSession => IO[Response[IO]]): IO[Response[IO]] =
     sessions.fromRequest(req).flatMap {
@@ -45,7 +33,7 @@ trait RouteSupport extends RouteHelpers {
 
   // 操作したユーザーを、トレース（スパンの属性）とこの中のログに載せる
   private def person(req: Request[IO], s: AuthSession)(f: AuthSession => IO[Response[IO]]): IO[Response[IO]] =
-    sbirds.observe.Telemetry.withUser(s.user.id.toString, s.user.name) {
+    withUser(s.user.id, s.user.name) {
       if !s.canWrite && !Guards.SafeMethods.contains(req.method) then err(ErrorCode.ApiKeyNeedsWrite)
       else f(s)
     }
@@ -58,7 +46,7 @@ trait RouteSupport extends RouteHelpers {
     sessions.caller(req).flatMap {
       case None => err(ErrorCode.NotLoggedIn)
       case Some(Caller.Person(s)) => person(req, s)(s => f(Caller.Person(s)))
-      case Some(c @ Caller.Token(t)) => sbirds.observe.Telemetry.withUser(s"token:${t.id}", t.name)(f(c))
+      case Some(c @ Caller.Token(t)) => withUser(s"token:${t.id}", t.name)(f(c))
     }
 
   /** システム管理者のみ。 */

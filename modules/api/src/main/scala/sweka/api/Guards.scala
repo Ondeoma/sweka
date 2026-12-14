@@ -65,15 +65,8 @@ object Guards {
    * 処理の中で起きた例外の応答。本文が読めない・形が違う（MessageFailure）は 400（パーサーの文は返さない）、
    * それ以外は Errors.handle で 500（例外の文は返さず、コード付きでログにだけ残す）。HttpApp の一番外側に付ける。
    */
-  def recovered(app: HttpApp[IO]): HttpApp[IO] = Errors.handle(
-    Kleisli(req =>
-      app.run(req).handleErrorWith {
-        case e: MessageFailure => Errors.respond(AppError(ErrorCode.RequestBodyInvalid, None, Some(e)))
-        case e => IO.raiseError(e)
-      }
-    ),
-    ErrorCode.Unexpected
-  )
+  def recovered(app: HttpApp[IO]): HttpApp[IO] =
+    Errors.recovered(app, ErrorCode.RequestBodyInvalid, ErrorCode.Unexpected)
 
   /**
    * 画面（index.html）の CSP。スクリプトは自分のサイトのものと、index.html に直接書いたもの（テーマの読み込み。ハッシュで許す）だけ。
@@ -81,20 +74,6 @@ object Guards {
    * スタイルは画面の部品の scoped な style のため 'unsafe-inline'。画像はアイコン（IdP の画像は外部の https）のため広めにする。
    * ヘッダーのロゴは IdP（sruru）の別のオリジンから来るので、http の開発環境でも出るよう IdP のオリジン（idp）も足す。
    */
-  def pageCsp(indexHtml: String, rum: Option[String], idp: Option[String] = None): String = {
-    val idpOrigin = idp.flatMap(u => scala.util.Try(java.net.URI.create(u)).toOption)
-      .filter(u => u.getScheme != null && u.getAuthority != null).map(u => s"${u.getScheme}://${u.getAuthority}")
-    val inline = Spa.inlineScriptHashes(indexHtml)
-    List(
-      "default-src 'self'",
-      ("script-src 'self'" :: inline ++ rum.toList).mkString(" "),
-      "style-src 'self' 'unsafe-inline'",
-      ("img-src 'self' data: blob: https:" :: idpOrigin.toList).mkString(" "),
-      ("connect-src 'self'" :: rum.toList ++ sbirds.http.SecurityHeaders.ssoOrigin.toList).mkString(" "),
-      "object-src 'none'",
-      "base-uri 'self'",
-      "form-action 'self'",
-      "frame-ancestors 'none'"
-    ).mkString("; ")
-  }
+  def pageCsp(indexHtml: String, rum: Option[String], idp: Option[String] = None): String =
+    Spa.pageCsp(indexHtml, rum, idp.flatMap(Spa.origin), formActionLast = false)
 }

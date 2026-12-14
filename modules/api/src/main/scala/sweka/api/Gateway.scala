@@ -12,7 +12,7 @@ import org.http4s.headers.Host
 import org.http4s.server.websocket.WebSocketBuilder
 import org.http4s.websocket.WebSocketFrame
 import org.typelevel.ci.CIString
-import sbirds.auth.Crypto
+import sbirds.auth.{Crypto, TtlCache}
 import sbirds.http.{Cookies, Csrf, Errors, HttpParts}
 import sbirds.shared.{AppError, SafePath}
 import sweka.core.*
@@ -326,9 +326,8 @@ object Gateway {
              ws: WSClient[IO]): IO[Gateway] =
     (
       Ref.of[IO, Map[UUID, Instant]](Map.empty),
-      TtlCache.create[(String, String), Option[Env]](3000),
-      TtlCache
-        .create[String, Option[AuthSession]](10000)
+      TtlCache.create[(String, String), Option[Env]](3.seconds),
+      TtlCache.create[String, Option[AuthSession]](10.seconds)
     ).mapN((touched, envs, gws) =>
       new Gateway(cfg, api, projects, users, sessions, http, ws, touched, envs, gws)
     )
