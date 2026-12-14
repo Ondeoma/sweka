@@ -115,14 +115,17 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   // ---------------------------------------------------------------- セッション
 
-  /** セッションを作る. gateway は入口のセッション（環境のホストの Cookie）. */
+  /**
+   * セッションを作る. gateway は入口のセッション（環境のホストの Cookie）.
+   * claims: ID トークンのうち要る項目だけの JSON（LoginResult.sessionClaims. OIDC でログインしたとき）.
+   */
   def createSession(hash: Array[Byte],
                     userId: UUID,
                     expires: Instant,
-                    idToken: Option[String] = None,
+                    claims: Option[String] = None,
                     gateway: Boolean = false): IO[Unit] = tx(
-    sql"""insert into session (token_hash, user_id, expires_at, id_token, gateway)
-          values ($hash, $userId, $expires, $idToken, $gateway)""".update.run.void
+    sql"""insert into session (token_hash, user_id, expires_at, sso_claims, gateway)
+          values ($hash, $userId, $expires, $claims, $gateway)""".update.run.void
   )
 
   /** ユーザーと所属するグループを1回で読む列（u は app_user。グループは名前の順）。 */
@@ -145,21 +148,20 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
       })
   )
 
-  /** セッションの id_token（OIDC でログインしたとき）. */
-  def sessionIdToken(hash: Array[Byte]): IO[Option[String]] =
-    tx(sql"select id_token from session where token_hash = $hash".query[Option[String]].option.map(_.flatten))
+  /** セッションに持った IdP の項目（sso_claims. OIDC でログインしたとき. 前の版では ID トークンそのもの）. */
+  def sessionClaims(hash: Array[Byte]): IO[Option[String]] =
+    tx(sql"select coalesce(sso_claims, id_token) from session where token_hash = $hash".query[Option[
+      String
+    ]].option.map(_.flatten))
 
   /**
-   * セッションを消し、IdP からログアウトするための id_token を返す.
+   * セッションを消す.
    * その人の入口のセッション（環境のホストの Cookie）もまとめて消す（本体でログアウトしたら、環境も開けなくなるように）.
    */
-  def deleteSession(hash: Array[Byte]): IO[Option[String]] = tx(
-    sql"delete from session where token_hash = $hash and not gateway returning user_id, id_token"
-      .query[(UUID, Option[String])].option.flatMap {
-        case None => none[String].pure[ConnectionIO]
-        case Some((uid, idToken)) =>
-          sql"delete from session where user_id = $uid and gateway".update.run.as(idToken)
-      }
+  def deleteSession(hash: Array[Byte]): IO[Unit] = tx(
+    sql"delete from session where token_hash = $hash and not gateway returning user_id".query[UUID].option.flatMap {
+      _.traverse_(uid => sql"delete from session where user_id = $uid and gateway".update.run)
+    }
   )
 
   def purgeExpired(now: Instant): IO[Unit] = tx(sql"delete from session where expires_at < $now".update.run *>

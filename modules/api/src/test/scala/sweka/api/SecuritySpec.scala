@@ -274,6 +274,43 @@ class SecuritySpec extends ApiFixtures {
     }
   }
 
+  withDb("セッションには ID トークンではなく要る項目だけを持つ・前の版が持った ID トークンでもアプリの一覧が読める") { xa =>
+    val b64 = (s: String) => java.util.Base64.getUrlEncoder.withoutPadding.encodeToString(s.getBytes("UTF-8"))
+    val payload = Json.obj(
+      "iss" -> "https://idp.example".asJson,
+      "aud" -> "sweka".asJson,
+      "sub" -> "u1".asJson,
+      "email" -> "u1@example.com".asJson,
+      "name" -> "項目の人".asJson,
+      "sbirds_apps" -> Json.obj("stui" -> "チャット".asJson)
+    )
+    val jwt = s"${b64("""{"alg":"RS256"}""")}.${b64(payload.noSpaces)}.sig"
+    for {
+      e <- env(xa)
+      u <- newUser(e.users, "項目の人")
+      sess = new SessionAuth(e.users, e.projects, cfg)
+      ck <-
+        sess.issue(u, Some(sbirds.auth.LoginResult(sbirds.auth.Identity("u1", None, "項目の人", Nil), jwt).sessionClaims))
+      hash = Crypto.sha256(ck.content)
+      cr = Request[IO](Method.GET, uri"/api/me").addCookie(cfg.cookieName, ck.content)
+      stored <- sql"select sso_claims from session where token_hash = $hash".query[Option[String]].unique.transact(xa)
+      keys = stored.flatMap(io.circe.parser.parse(_).toOption).flatMap(_.asObject).map(_.keys.toSet)
+      _ = assertEquals(keys, Some(Set("iss", "aud", "sub", "sbirds_apps")))
+      _ = assert(!stored.exists(s => s.contains("email") || s.contains(".sig")), stored)
+      names <- sess.appNames(cr)
+      _ = assertEquals(names.get("stui"), Some("チャット"))
+      _ = assertEquals(names.get("_sso:aud"), Some("sweka"))
+      // 前の版のセッション（ID トークンそのもの）でも同じに読める
+      _ <- sql"update session set sso_claims = $jwt where token_hash = $hash".update.run.transact(xa)
+      old <- sess.appNames(cr)
+      _ = assertEquals(old, names)
+      // ログアウトでセッションが消える
+      _ <- sess.revoke(cr)
+      left <- sql"select count(*) from session where token_hash = $hash".query[Long].unique.transact(xa)
+      _ = assertEquals(left, 0L)
+    } yield ()
+  }
+
   withDb("IdP で止める: 画面・入口のセッションを消し、API キーを断る. 何度呼んでも同じで、戻すとキーはそのまま使える") { xa =>
     for {
       e <- env(xa)

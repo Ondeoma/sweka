@@ -82,7 +82,7 @@ final class AuthRoutes(oidc: Option[OidcClient],
           case Some(u) if u.disabled => err(ErrorCode.UserDisabled)
           case Some(u) =>
             users.syncGroups(u.id, res.identity.groups) *>
-              AuthRoutes.this.loggedIn(u, "web", Some(res.idToken)).flatMap(c =>
+              AuthRoutes.this.loggedIn(u, "web", Some(res.sessionClaims)).flatMap(c =>
                 AuthRoutes.this.redirect(back, Some(c))
               )
         }
@@ -90,11 +90,10 @@ final class AuthRoutes(oidc: Option[OidcClient],
   }
 
   private def postAuthLogout(req: Request[IO]): IO[Response[IO]] =
-    sessions.revoke(req).flatMap {
-      (idToken, c) =>
-        OidcLoginFlow.logoutRedirect(oidc, idToken, s"${cfg.publicUrl.stripSuffix("/")}/").flatMap { to =>
-          Ok(Json.obj("redirect" -> to.asJson)).map(_.addCookie(c))
-        }
+    sessions.revoke(req).flatMap { c =>
+      OidcLoginFlow.logoutRedirect(oidc, s"${cfg.publicUrl.stripSuffix("/")}/").flatMap { to =>
+        Ok(Json.obj("redirect" -> to.asJson)).map(_.addCookie(c))
+      }
     }
 
   private def postAuthDevLogin(req: Request[IO]): IO[Response[IO]] =
@@ -132,8 +131,8 @@ final class AuthRoutes(oidc: Option[OidcClient],
     sbirds.shared.SafePath.orElse(s)
 
   /** ログインした: セッションを発行する。 */
-  private def loggedIn(u: User, via: String, idToken: Option[String] = None): IO[ResponseCookie] =
-    sessions.issue(u, idToken).flatTap(_ =>
+  private def loggedIn(u: User, via: String, claims: Option[String] = None): IO[ResponseCookie] =
+    sessions.issue(u, claims).flatTap(_ =>
       activity.audit(Some(u.id), via, "auth.login", None, Json.obj()) *>
         sbirds.observe.Metrics.count("sweka.logins", "via" -> via)
     )
