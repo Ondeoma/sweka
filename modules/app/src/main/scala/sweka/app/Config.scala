@@ -44,13 +44,14 @@ object Config {
       )
       d = PreviewConfig(domain)
       upstream = opt("PODMAN_ADDR").getOrElse(d.upstreamHost)
-      // 環境の出口（20000〜29999）は認証なしでアプリにつながるので、この機械の中（127.0.0.1）にだけ出す.
-      // ほかの機械の podman で内側のアドレスに出すときは、その網に入れるのが sweka だけだと確かめてから PODMAN_ADDR_EXPOSED=true にする
+      // 環境の出口（20000〜29999）は、中継が入口だけの値（X-Sweka-Relay）を確かめるが、値は平文の HTTP で流れる.
+      // そのため既定では、この機械の中（127.0.0.1）にだけ出す. ほかの機械の podman で内側のアドレスに出すときは、
+      // その網の通信を盗み見られないと確かめてから PODMAN_ADDR_EXPOSED=true にする
       _ <- Either.cond(
         loopback(upstream) || enabled("PODMAN_ADDR_EXPOSED"),
         (),
-        s"PODMAN_ADDR=$upstream は 127.0.0.1 ではありません。環境の出口が入口を通らずに開くので、SSH・WireGuard の転送で 127.0.0.1 に出すか、" +
-          "その網に入れるのが sweka だけなら PODMAN_ADDR_EXPOSED=true にしてください"
+        s"PODMAN_ADDR=$upstream は 127.0.0.1 ではありません。環境の出口へは入口だけの値を平文で送るので、SSH・WireGuard の転送で 127.0.0.1 に出すか、" +
+          "その網の通信を盗み見られないなら PODMAN_ADDR_EXPOSED=true にしてください"
       )
       egress = opt("PREVIEW_EGRESS").map(_.trim.toLowerCase).getOrElse("restricted")
       _ <- Either.cond(Set("restricted", "open")(egress), (), "PREVIEW_EGRESS は restricted か open にしてください")

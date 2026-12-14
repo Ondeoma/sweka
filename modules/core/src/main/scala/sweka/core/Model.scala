@@ -157,6 +157,8 @@ final case class DeployToken(id: UUID,
 /**
  * 環境. hostPort は pod のアプリのポートを出す 127.0.0.1 のポート. secret は作るときの乱数（${random}・DB のパスワードの元. 入れ替えても変えない）.
  * spec は最後に受け取った deploy.yml（JSON. ポート・health・postgres・s3 を後で使う）.
+ * relaySecret は入口だけが知る乱数（pod の中の中継が、入口から来た要求かを確かめる. アプリには渡さない）.
+ * None は古い版で作った環境で、次の配布のときに作る（それまでの中継は確かめない）.
  */
 final case class Env(id: UUID,
                      projectId: UUID,
@@ -172,7 +174,8 @@ final case class Env(id: UUID,
                      spec: Option[DeploySpec],
                      createdAt: Instant,
                      deployedAt: Option[Instant],
-                     lastAccessAt: Option[Instant]) {
+                     lastAccessAt: Option[Instant],
+                     relaySecret: Option[String] = None) {
 
   /** 最後に使われた時刻（配布・入口の利用のうち新しいほう）. */
   def lastUsed: Instant = (deployedAt.toList ++ lastAccessAt.toList :+ createdAt).max

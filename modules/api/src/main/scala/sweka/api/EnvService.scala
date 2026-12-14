@@ -27,7 +27,7 @@ final case class DeployOutcome(result: DeployResultDto, accepted: Boolean)
 
 /**
  * 環境の操作: 配布物を受け取って展開し、pod を作る・入れ替える（組み立ては EnvRuntime）. 参照・削除.
- * probe は <PODMAN_ADDR>:<ポート><パス> に GET して HTTP の状態を返す（つながらなければ None）.
+ * probe は <PODMAN_ADDR>:<ポート><パス> に GET して HTTP の状態を返す（つながらなければ None. 3 つ目は中継の乱数）.
  */
 final class EnvService(projects: ProjectStore,
                        activity: ActivityStore,
@@ -35,7 +35,7 @@ final class EnvService(projects: ProjectStore,
                        buckets: Buckets,
                        cfg: PreviewConfig,
                        locks: EnvLocks,
-                       probe: (Int, String) => IO[Option[Int]]) {
+                       probe: (Int, String, String) => IO[Option[Int]]) {
 
   val runtime = new EnvRuntime(podman, buckets, cfg, probe)
   private val sqlRunner = new EnvSql(podman)
@@ -202,7 +202,10 @@ final class EnvService(projects: ProjectStore,
             IO.blocking(Archive.readSpec(dir)).flatMap {
               case Left(m) => failed(m, None)
               case Right(spec) =>
-                runtime.start(p, env, spec, dir, version, opts.reset).flatMap {
+                // 中継の乱数（古い版で作った環境なら、ここで作る. 中継はこの配布で作り直すので、次からは確かめる）
+                projects.ensureRelaySecret(env.id).flatMap(relay =>
+                  runtime.start(p, env.copy(relaySecret = Some(relay)), spec, dir, version, opts.reset)
+                ).flatMap {
                   case Left(m) => failed(m, Some(spec))
                   case Right(_) => ready(p, env, upload, opts, c, version, spec)
                 }

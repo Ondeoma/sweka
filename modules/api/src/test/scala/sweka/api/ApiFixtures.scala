@@ -127,7 +127,8 @@ trait ApiFixtures extends DbSuite {
                                      buckets: FakeBuckets,
                                      notifier: FakeNotifier,
                                      gateway: Gateway,
-                                     upstream: Ref[IO, List[Request[IO]]])
+                                     upstream: Ref[IO, List[Request[IO]]],
+                                     probed: Ref[IO, List[String]])
 
   protected def env(xa: doobie.Transactor[IO],
                     failApp: Boolean = false,
@@ -155,6 +156,7 @@ trait ApiFixtures extends DbSuite {
     for {
       locks <- EnvLocks.create
       upstream <- Ref.of[IO, List[Request[IO]]](Nil)
+      probed <- Ref.of[IO, List[String]](Nil)
       // 環境のアプリの代わり: 受け取った要求を覚えて 200 を返す（入口の Cookie を置こうとする Set-Cookie も返す）
       client = Client.fromHttpApp(HttpApp[IO](r =>
         upstream.update(_ :+ r).as(Response[IO](Status.Ok).withEntity("from app").putHeaders(
@@ -167,7 +169,15 @@ trait ApiFixtures extends DbSuite {
       )
       gateway <- Gateway.create(pv, cfg, projects, users, sess, client, ws)
       esvc =
-        new EnvService(projects, activity, podman, buckets, pv, locks, (_, _) => IO.pure(Option.unless(failApp)(200)))
+        new EnvService(
+          projects,
+          activity,
+          podman,
+          buckets,
+          pv,
+          locks,
+          (_, _, relay) => probed.update(_ :+ relay).as(Option.unless(failApp)(200))
+        )
       rsvc = new ReleaseService(deploys, esvc, activity, buckets, ReleaseConfig(keep = 2), work)
       psvc = new ProjectService(projects, activity, cfg.publicUrl, rsvc.removeProject)
       dsvc = new DeployService(psvc, deploys, rsvc, activity, notifier, cfg.publicUrl)
@@ -177,7 +187,7 @@ trait ApiFixtures extends DbSuite {
         new EnvRoutes(psvc, esvc, sess).routes <+> new DeployRoutes(psvc, esvc, rsvc, dsvc, sess).routes <+>
         new AgentRoutes(dsvc, sess).routes <+> hooks.routes <+> gateway.routes
       main = Guards(rest <+> new McpRoutes(rest, sess).routes, cfg).orNotFound
-    } yield TestEnv(main, users, projects, deploys, podman, buckets, notifier, gateway, upstream)
+    } yield TestEnv(main, users, projects, deploys, podman, buckets, notifier, gateway, upstream, probed)
   }
 
   protected def key(e: TestEnv, u: User, scopes: List[String] = List("read", "write")): IO[String] = {

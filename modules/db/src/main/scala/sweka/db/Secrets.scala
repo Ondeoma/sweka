@@ -19,4 +19,11 @@ object Secrets {
   val TargetHook: Col = Col("deploy_target", "stui_hook", "stui_hook_enc")
   val EnvSecret: Col = Col("env", "secret", "secret_enc")
   val all: List[Col] = List(ProjectHook, TargetHook, EnvSecret)
+
+  /** 暗号文だけの列（平文の列が無かったもの. 起動のときは書き直しだけ）: (表, 暗号文の列). 行の鍵は id. */
+  val EnvRelay: (String, String) = ("env", "relay_secret_enc")
+  val encOnly: List[(String, String)] = List(EnvRelay)
+
+  /** 環境の中継の乱数（env.relay_secret_enc）の文脈. */
+  def envRelay(id: UUID): String = SecretBox.context(EnvRelay._1, EnvRelay._2, id)
 }

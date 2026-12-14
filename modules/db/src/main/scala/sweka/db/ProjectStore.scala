@@ -9,6 +9,7 @@ import doobie.postgres.implicits.*
 import doobie.postgres.circe.jsonb.implicits.*
 import io.circe.Json
 import io.circe.syntax.*
+import sbirds.auth.Crypto
 import sweka.core.*
 import sweka.shared.*
 
@@ -184,7 +185,7 @@ final class ProjectStore(xa: Transactor[IO], box: sbirds.auth.SecretBox) extends
 
   private val envCols =
     fr"""e.id, e.project_id, p.name, e.name, e.status, e.host_port, e.secret, e.secret_enc, e.version, e.sha, e.ref,
-    e.message, e.spec, e.created_at, e.deployed_at, e.last_access_at"""
+    e.message, e.spec, e.created_at, e.deployed_at, e.last_access_at, e.relay_secret_enc"""
 
   private type EnvRow = (
     UUID,
@@ -202,7 +203,8 @@ final class ProjectStore(xa: Transactor[IO], box: sbirds.auth.SecretBox) extends
     Option[Json],
     Instant,
     Option[Instant],
-    Option[Instant]
+    Option[Instant],
+    Option[String]
   )
 
   /** 環境の乱数は開いて渡す（開けなければ環境を扱えないので失敗にする. 起動のときの書き直しも SBL-9601 で知らせる）. */
@@ -224,8 +226,26 @@ final class ProjectStore(xa: Transactor[IO], box: sbirds.auth.SecretBox) extends
       r._13.flatMap(_.as[DeploySpec].toOption),
       r._14,
       r._15,
-      r._16
+      r._16,
+      r._17.map(openRelay(r._1, _))
     )
+
+  private def openRelay(id: UUID, enc: String): String =
+    box.decrypt(enc, Secrets.envRelay(id)).getOrElse(
+      throw new IllegalStateException(s"環境の中継の乱数を読めません（env.relay_secret_enc:$id. APP_SECRET を確かめてください）")
+    )
+
+  /**
+   * 環境の中継の乱数（無ければ作って持つ. 古い版で作った環境は、次の配布のときにここで作る）.
+   * 同時に呼ばれても、先に書いたほうの値を返す（入口と中継で値が食い違わない）.
+   */
+  def ensureRelaySecret(id: UUID): IO[String] = {
+    val fresh = box.encrypt(Crypto.randomToken(32), Secrets.envRelay(id))
+    tx(
+      sql"""update env set relay_secret_enc = coalesce(relay_secret_enc, $fresh) where id = $id
+            returning relay_secret_enc""".query[String].unique
+    ).map(openRelay(id, _))
+  }
 
   private def envQuery(where: Fragment): Query0[Env] =
     (fr"select" ++ envCols ++ fr"from env e join project p on p.id = e.project_id" ++ where).query[EnvRow].map(toEnv)

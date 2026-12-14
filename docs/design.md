@@ -68,7 +68,7 @@ CI   scripts/smoke.sh <URL>（入口のトークンは .curlrc で付ける）�
 | もの | 内容 |
 |---|---|
 | pod | `sweka-<環境の ID>`。pod の中の中継のポート（65080）を `127.0.0.1:<空きポート（20000〜29999）>` に出す（入口だけがつなぐ） |
-| 中継 | イメージ `RELAY_IMAGE`（既定 `docker.io/library/busybox:1.37`）。`tcpsvd` で 65080 を受けて、アプリのポート（`127.0.0.1:<port>`）へつなぐ |
+| 中継 | イメージ `RELAY_IMAGE`（既定 `docker.io/library/busybox:1.37`）。`tcpsvd` で 65080 を受けて、入口だけが知る値（`X-Sweka-Relay`）を確かめ、アプリのポート（`127.0.0.1:<port>`）へつなぐ |
 | アプリ | イメージ `APP_IMAGE`（既定 `docker.io/library/eclipse-temurin:25-jre`）。配布物を `/app` に読み込み専用で載せ、`java -XX:MaxRAMPercentage=60 --sun-misc-unsafe-memory-access=allow -cp '/app/lib/*' <main>`。`command` なら、`image`（無ければ `APP_IMAGE`）でそのコマンドを動かす。メモリの上限は `memory` |
 | PostgreSQL | イメージ `PG_IMAGE`（既定 `docker.io/groonga/pgroonga:4.1.0-alpine-17-slim`。PGroonga を使うサービスがあるため）。pod の中の `localhost:5432`。データはボリューム `sweka-<ID>-pg`。上限 256MB |
 | S3 | 共用の ScalaS3（`S3_ENDPOINT`）にバケット `pv-<環境の ID（- を除いた 32 文字）>` を作る。アプリには pod の中から見えるアドレス（`S3_PUBLIC_ENDPOINT`）と、環境用の鍵（`PREVIEW_S3_ACCESS_KEY`. バケットのポリシーでそのバケットだけを許す. 無ければ配布を断る）を渡す |
@@ -148,7 +148,12 @@ API の一覧は README の「API」を正とする。ここでは決まりだ�
 ### 環境の中身
 
 - **中継のコンテナ**: 開発用のログイン（`DEV_LOGIN=true`）のアプリは 127.0.0.1 だけで待ち受けるため、pod の外に出したポートからは直接届かない。
-  pod に中継のコンテナ（busybox の `tcpsvd … nc 127.0.0.1 <port>`）を置き、pod の外にはその 65080 番だけを出す。
+  pod に中継のコンテナ（busybox の `tcpsvd` と、1 本ごとに動くシェル〈`Relay.scala`〉）を置き、pod の外にはその 65080 番だけを出す。
+- **中継の確かめ**: 中継は、要求行とヘッダーを空行まで読み（合わせて 20 秒・200 行まで）、`X-Sweka-Relay` の値の SHA-256 を、環境変数のファイルで渡した値
+  （`env.relay_secret_enc` の乱数の SHA-256）と比べる。合わなければ 403 を返して切る。合えばそのヘッダーを外して読んだ頭を付け直し、残りを `nc` でアプリへ流す。
+  乱数は配布のときに無ければ作る（古い版で作った環境もここで作る）。入口・health は乱数を付け、`Connection: close` でつなぎを使い回さない
+  （中継は 1 本の最初の要求だけを確かめるため）。乱数の無い環境（古い版の中継）には付けない。
+  ハッシュどうしを比べるので、比べる時間から値は分からない。値はアプリ・ログ・コマンドラインに出さない。
   そのため `deploy.yml` の `port` に 65080 は使えない（`postgres: true` なら 5432 も使えない）。
 - **アプリの起動**: `--env-file`（0600 のファイル）で環境変数を渡し、配布物は `-v <展開先>:/app:ro`。`--cap-drop all`・`no-new-privileges`・`--read-only`（`/tmp` は tmpfs）・
   `--user`（`PREVIEW_APP_USER`）・`--memory`・`--cpus`・`--pids-limit`・ログは 10MB で切り替え。PostgreSQL にも `--pids-limit`・`--cpus` を掛ける。
@@ -201,7 +206,7 @@ API の一覧は README の「API」を正とする。ここでは決まりだ�
 - 本体でログアウトすると、その人の入口のセッションもすべて消す。
 - 中継するときは、元の Host を保ち、`X-Forwarded-For`・`X-Forwarded-Proto`・`X-Forwarded-Host` を付け直す（`Forwarded` は渡さない。
   届いた `X-Forwarded-For` は `TRUSTED_PROXIES` から来たときだけ引き継ぐ）。
-  hop-by-hop のヘッダー・`X-Sweka-Token`・sweka の Cookie は渡さない。WebSocket も中継する（サブプロトコルの交渉は扱わない）。
+  hop-by-hop のヘッダー・`X-Sweka-Token`・`X-Sweka-Relay`・sweka の Cookie は渡さない。WebSocket も中継する（サブプロトコルの交渉は扱わない）。
 - 環境が `ready` でなければ 503。
 
 ### 権限
@@ -323,8 +328,8 @@ CI（main）── tools/release.sh（PUT …/releases）─┴─▶ リリー�
 
 - `PODMAN='podman --connection <名前>'` と `PODMAN_REMOTE=true` で、プレビューの pod をほかの機械に置ける。
   このときは展開したディレクトリを載せられないため、確かめた配布物を tar.gz にして、ボリューム `sweka-<ID>-v<版>` に `podman volume import` で読み込み、読み込み専用で載せる。
-- `PODMAN_ADDR` は pod のポートを出すアドレスで、入口の中継と health もこのアドレスへつなぐ。pod のポートには入口の確かめが無いので、
-  ループバック以外は `PODMAN_ADDR_EXPOSED=true` を添えたときだけ受け付ける。SSH のトンネルか WireGuard などの閉じた経路の中のアドレスにし、外には出さない。
+- `PODMAN_ADDR` は pod のポートを出すアドレスで、入口の中継と health もこのアドレスへつなぐ。pod の中継は入口だけが知る値を確かめるが、
+  値は平文の HTTP で流れるので、ループバック以外は `PODMAN_ADDR_EXPOSED=true` を添えたときだけ受け付ける。SSH のトンネルか WireGuard などの閉じた経路の中のアドレスにし、外には出さない。
 - `--env-file` は podman のクライアント側で読まれるので、そのまま使える。
 
 ### 設計の理由

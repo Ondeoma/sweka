@@ -213,7 +213,7 @@ final class Gateway(cfg: PreviewConfig,
 
   // ---------------------------------------------------------------- 中継
 
-  /** 中継しないヘッダー（hop-by-hop と、入口のトークン）. */
+  /** 中継しないヘッダー（hop-by-hop と、入口のトークン・中継の乱数. 利用者が付けた X-Sweka-Relay は捨てる）. */
   private val Hop: Set[CIString] = Set(
     "Connection",
     "Keep-Alive",
@@ -224,7 +224,7 @@ final class Gateway(cfg: PreviewConfig,
     "Trailer",
     "Transfer-Encoding",
     "Upgrade"
-  ).map(CIString(_)) + SessionAuth.TokenHeader
+  ).map(CIString(_)) + SessionAuth.TokenHeader + Relay.HeaderName
 
   private val SetCookie = CIString("Set-Cookie")
 
@@ -268,8 +268,21 @@ final class Gateway(cfg: PreviewConfig,
       query = req.uri.query
     )
 
+  /**
+   * 中継（pod の中）へ送る、入口から来たことを示すヘッダー（Relay. 中継で外れ、アプリには届かない）.
+   * 乱数の無い環境（古い版で作り、まだ配布し直していない. 中継が確かめない）には付けない（アプリに値が届かないように）.
+   */
+  private def relayHeaders(e: Env): Headers = e.relaySecret.fold(Headers.empty)(Relay.headers)
+
   private def proxy(req: Request[IO], e: Env): IO[Response[IO]] = {
-    val up = Request[IO](req.method, upstream(e, req, "http"), req.httpVersion, forwardHeaders(req), req.entity)
+    val up =
+      Request[IO](
+        req.method,
+        upstream(e, req, "http"),
+        req.httpVersion,
+        forwardHeaders(req) ++ relayHeaders(e),
+        req.entity
+      )
     http.run(up).allocated.map { (r, release) =>
       r.withBodyStream(r.body.onFinalize(release)).transformHeaders(backHeaders)
     }.handleErrorWith(x =>
@@ -292,7 +305,9 @@ final class Gateway(cfg: PreviewConfig,
       "Sec-WebSocket-Protocol",
       "Sec-WebSocket-Accept"
     ).map(CIString(_))
-    val wsReq = WSRequest(upstream(e, req, "ws")).withHeaders(forwardHeaders(req, restricted))
+    // WebSocket は 1 本 = 1 回の確かめなので、Connection: close は付けない（JDK のクライアントも付けさせない）
+    val relay = Headers(e.relaySecret.toList.map(s => Header.Raw(Relay.HeaderName, s)))
+    val wsReq = WSRequest(upstream(e, req, "ws")).withHeaders(forwardHeaders(req, restricted) ++ relay)
     ws.connectHighLevel(wsReq).allocated.timeout(10.seconds).attempt.flatMap {
       case Left(x) =>
         sbirds.http.JdkWebSocket.handshakeStatus(x).flatMap(Status.fromInt(_).toOption) match {

@@ -145,9 +145,11 @@ object Main extends IOApp.Simple {
     } yield ()
 
   /** 環境のアプリの health を確かめる（<PODMAN_ADDR>:<ポート><パス> に GET. つながらなければ None）. */
-  private def probe(client: Client[IO], host: String)(port: Int, path: String): IO[Option[Int]] =
+  /** health の確認（中継が確かめる値〈Relay〉を付ける）. */
+  private def probe(client: Client[IO], host: String)(port: Int, path: String, relay: String): IO[Option[Int]] =
     Uri.fromString(s"http://$host:$port$path").toOption.fold(IO.pure(Option.empty[Int]))(u =>
-      client.run(Request[IO](Method.GET, u)).use(r => IO.pure(Some(r.status.code))).timeout(5.seconds)
+      client.run(Request[IO](Method.GET, u, headers = Relay.headers(relay))).use(r => IO.pure(Some(r.status.code)))
+        .timeout(5.seconds)
         .handleError(_ => None)
     )
 

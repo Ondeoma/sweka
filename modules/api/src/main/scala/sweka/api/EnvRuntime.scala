@@ -11,9 +11,12 @@ import scala.concurrent.duration.*
 
 /**
  * 環境の pod の組み立て: pod・PostgreSQL・中継・アプリのコンテナを作り直し、health を待つ. 版のファイル・ボリュームの片付けも.
- * probe は <PODMAN_ADDR>:<ポート><パス> に GET して HTTP の状態を返す（つながらなければ None）.
+ * probe は <PODMAN_ADDR>:<ポート><パス> に GET して HTTP の状態を返す（つながらなければ None. 3 つ目は中継の乱数. Relay）.
  */
-final class EnvRuntime(podman: Podman, buckets: Buckets, cfg: PreviewConfig, probe: (Int, String) => IO[Option[Int]]) {
+final class EnvRuntime(podman: Podman,
+                       buckets: Buckets,
+                       cfg: PreviewConfig,
+                       probe: (Int, String, String) => IO[Option[Int]]) {
 
   val envsDir: Path = cfg.workDir.resolve("envs")
   val uploadsDir: Path = cfg.workDir.resolve("uploads")
@@ -69,73 +72,80 @@ final class EnvRuntime(podman: Podman, buckets: Buckets, cfg: PreviewConfig, pro
     List("--cap-drop", "all", "--security-opt", "no-new-privileges", "--read-only") ++
       cfg.appUser.toList.flatMap(u => List("--user", u))
 
-  /** pod を用意してアプリを入れ替え、health を待つ. Left は利用者に見せる理由. */
+  /** 中継の乱数（呼び出し元が env.relaySecret に入れておく. 無ければ中継を確かめずに作ることになるので、誤りにする）. */
+  private def relaySecret(env: Env): IO[String] =
+    IO.fromOption(env.relaySecret)(new IllegalStateException(s"環境の中継の乱数がありません（${env.id}）"))
+
+  /** pod を用意してアプリを入れ替え、health を待つ. Left は利用者に見せる理由. env.relaySecret が要る. */
   def start(p: Project, env: Env, spec: DeploySpec, dir: Path, version: String, reset: Boolean)
     : IO[Either[String, Unit]] =
     (acceptable(spec), appEnv(p, env, spec).left.map(m => s"${ErrorCode.DeploySpecInvalid.message}: $m")).tupled match {
       case Left(m) => IO.pure(Left(m))
-      case Right((_, vars)) =>
-        val pod = EnvNames.pod(env.id)
-        val envDir = envsDir.resolve(env.id.toString)
-        for {
-          _ <- IO.whenA(reset)(podman.removePod(pod) *> podman.removeVolume(EnvNames.pgVolume(env.id)) *>
-            IO.whenA(buckets.configured)(buckets.delete(EnvNames.bucket(env.id))))
-          exists <- podman.podExists(pod)
-          _ <- IO.unlessA(exists)(podman.createPod(
-            pod,
-            cfg.upstreamHost,
-            env.hostPort,
-            DeploySpec.RelayPort,
-            cfg.egress.network
-          ))
-          _ <- podman.removeContainer(EnvNames.app(env.id)) *> podman.removeContainer(EnvNames.relay(env.id))
-          pg <-
-            if spec.preview.postgres then startPostgres(env)
-            else
-              podman.removeContainer(EnvNames.pg(env.id)) *>
-                podman.removeVolume(EnvNames.pgVolume(env.id)).as(Right(()))
-          r <- pg match {
-            case Left(m) => IO.pure(Left(m))
-            case Right(_) =>
-              for {
-                _ <- IO.whenA(spec.preview.s3)(buckets.ensure(EnvNames.bucket(env.id)) *>
-                  cfg.previewKey.traverse_(k => buckets.allow(EnvNames.bucket(env.id), k._1)))
-                file <- writeEnvFile(envDir.resolve("app.env"), vars)
-                app <- appMount(env, dir, version)
-                // 入口からの中継: pod の RelayPort で受けて、アプリのポート（127.0.0.1 でも）へつなぐ
-                // （開発用のログインのアプリは 127.0.0.1 だけで待ち受け、pod の外に出したポートから直接は届かないため）
-                _ <- podman.run(ContainerSpec(
-                  EnvNames.relay(env.id),
-                  pod,
-                  cfg.relayImage,
-                  List(
-                    "tcpsvd",
-                    "-c",
-                    "200",
-                    "0.0.0.0",
-                    DeploySpec.RelayPort.toString,
-                    "nc",
-                    "127.0.0.1",
-                    spec.port.toString
-                  ),
-                  memoryMb = Some(32),
-                  extra = limits(512) ++ confined
-                ))
-                _ <- podman.run(ContainerSpec(
-                  EnvNames.app(env.id),
-                  pod,
-                  spec.image.getOrElse(cfg.appImage),
-                  EnvRuntime.command(spec),
-                  envFile = Some(file),
-                  mounts = List(s"$app:/app:ro"),
-                  memoryMb = Some(spec.memory),
-                  extra = List("--workdir", "/app") ++ limits(1024) ++ confined
-                ))
-                h <- waitHealthy(env, spec)
-              } yield h
-          }
-        } yield r
+      case Right((_, vars)) => relaySecret(env).flatMap(relay => assemble(env, spec, dir, version, reset, vars, relay))
     }
+
+  /** pod・PostgreSQL・中継・アプリのコンテナを作り直し、health を待つ（relay は中継の乱数）. */
+  private def assemble(env: Env,
+                       spec: DeploySpec,
+                       dir: Path,
+                       version: String,
+                       reset: Boolean,
+                       vars: Map[String, String],
+                       relay: String): IO[Either[String, Unit]] = {
+    val pod = EnvNames.pod(env.id)
+    val envDir = envsDir.resolve(env.id.toString)
+    for {
+      _ <- IO.whenA(reset)(podman.removePod(pod) *> podman.removeVolume(EnvNames.pgVolume(env.id)) *>
+        IO.whenA(buckets.configured)(buckets.delete(EnvNames.bucket(env.id))))
+      exists <- podman.podExists(pod)
+      _ <- IO.unlessA(exists)(podman.createPod(
+        pod,
+        cfg.upstreamHost,
+        env.hostPort,
+        DeploySpec.RelayPort,
+        cfg.egress.network
+      ))
+      _ <- podman.removeContainer(EnvNames.app(env.id)) *> podman.removeContainer(EnvNames.relay(env.id))
+      pg <-
+        if spec.preview.postgres then startPostgres(env)
+        else
+          podman.removeContainer(EnvNames.pg(env.id)) *>
+            podman.removeVolume(EnvNames.pgVolume(env.id)).as(Right(()))
+      r <- pg match {
+        case Left(m) => IO.pure(Left(m))
+        case Right(_) =>
+          for {
+            _ <- IO.whenA(spec.preview.s3)(buckets.ensure(EnvNames.bucket(env.id)) *>
+              cfg.previewKey.traverse_(k => buckets.allow(EnvNames.bucket(env.id), k._1)))
+            file <- writeEnvFile(envDir.resolve("app.env"), vars)
+            relayFile <- writeEnvFile(envDir.resolve("relay.env"), Map(Relay.DigestVar -> Relay.digest(relay)))
+            app <- appMount(env, dir, version)
+            // 入口からの中継: pod の RelayPort で受けて、入口だけが知る値（Relay）を確かめ、アプリのポート（127.0.0.1 でも）へつなぐ
+            // （開発用のログインのアプリは 127.0.0.1 だけで待ち受け、pod の外に出したポートから直接は届かないため）
+            _ <- podman.run(ContainerSpec(
+              EnvNames.relay(env.id),
+              pod,
+              cfg.relayImage,
+              Relay.command(spec.port),
+              envFile = Some(relayFile),
+              memoryMb = Some(64),
+              extra = limits(1024) ++ confined
+            ))
+            _ <- podman.run(ContainerSpec(
+              EnvNames.app(env.id),
+              pod,
+              spec.image.getOrElse(cfg.appImage),
+              EnvRuntime.command(spec),
+              envFile = Some(file),
+              mounts = List(s"$app:/app:ro"),
+              memoryMb = Some(spec.memory),
+              extra = List("--workdir", "/app") ++ limits(1024) ++ confined
+            ))
+            h <- waitHealthy(env, spec, relay)
+          } yield h
+      }
+    } yield r
+  }
 
   /**
    * アプリに読み込み専用で載せる配布物（-v の左側）. 手元の podman なら展開したディレクトリ.
@@ -203,10 +213,10 @@ final class EnvRuntime(podman: Podman, buckets: Buckets, cfg: PreviewConfig, pro
   }
 
   /** health が 2xx・3xx を返すまで待つ. アプリが止まったら、すぐに失敗にする. */
-  private def waitHealthy(env: Env, spec: DeploySpec): IO[Either[String, Unit]] = {
+  private def waitHealthy(env: Env, spec: DeploySpec, relay: String): IO[Either[String, Unit]] = {
     val deadline = cfg.healthTimeout.toSeconds.toInt
     def loop(i: Int): IO[Either[String, Unit]] =
-      probe(env.hostPort, spec.health).flatMap {
+      probe(env.hostPort, spec.health, relay).flatMap {
         case Some(s) if s >= 200 && s < 400 => IO.pure(Right(()))
         case last =>
           podman.isRunning(EnvNames.app(env.id)).flatMap { running =>

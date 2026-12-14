@@ -245,7 +245,7 @@ class SecuritySpec extends ApiFixtures {
       left <- IO.blocking(Files.exists(java.nio.file.Path.of(dir)))
       stray = s"sweka-${UUID.randomUUID()}-pg"
       _ <- e.podman.ensureVolume("sweka-data") *> e.podman.ensureVolume(stray)
-      runtime = new EnvRuntime(e.podman, e.buckets, PreviewConfig("pv.example.com"), (_, _) => IO.pure(None))
+      runtime = new EnvRuntime(e.podman, e.buckets, PreviewConfig("pv.example.com"), (_, _, _) => IO.pure(None))
       cleanup = new EnvCleanup(e.projects, e.podman, e.buckets, PreviewConfig("pv.example.com"), null, runtime)
       _ <- cleanup.removeOrphans(startup = false)
     } yield {
@@ -254,6 +254,59 @@ class SecuritySpec extends ApiFixtures {
       assert(e.podman.volumesMade.containsKey("sweka-data"))
       assert(!e.podman.volumesMade.containsKey(stray))
       assert(e.podman.volumesMade.containsKey(EnvNames.pgVolume(envRow.id))) // DB にある環境のものは残す
+    }
+  }
+
+  withDb("中継: 入口だけが知る値を中継に確かめさせ、アプリには渡さない. 古い版の環境は次の配布で作る") { xa =>
+    def header(r: Request[IO], n: String) = r.headers.get(org.typelevel.ci.CIString(n)).map(_.toList.map(_.value))
+    for {
+      e <- env(xa)
+      root <- admin(e, "中継の人")
+      (p, token) <- setup(e, root)
+      _ <- put(e, s"/api/projects/$p/envs/main", token, Tgz.dist())
+      _ <- put(e, s"/api/projects/$p/envs/old", token, Tgz.dist())
+      main <- e.projects.envByNames(p, "main").map(_.get)
+      secret = main.relaySecret.getOrElse(fail("中継の乱数がありません"))
+      relay = e.podman.containers.get(EnvNames.relay(main.id))
+      relayFile <- IO.blocking(Files.readString(relay.envFile.get))
+      appFile <- IO.blocking(Files.readString(e.podman.containers.get(EnvNames.app(main.id)).envFile.get))
+      probed <- e.probed.get
+      // 入口: 利用者が付けた X-Sweka-Relay は捨て、入口の値と Connection: close を付ける
+      gw = (env: String, r: Request[IO]) =>
+        e.gateway.app(e.app, null).run(r.putHeaders("Host" -> s"$env--$p.pv.example.com"))
+      _ <- gw("main", Request[IO](Method.GET, uri"/").putHeaders("X-Sweka-Token" -> token, "X-Sweka-Relay" -> "forged"))
+      // 古い版で作った環境（値が無い）: 入口は値を付けない（中継が確かめず、アプリに届いてしまうため）
+      old <- e.projects.envByNames(p, "old").map(_.get)
+      _ <- sql"update env set relay_secret_enc = null where id = ${old.id}".update.run.transact(xa)
+      _ <- gw("old", Request[IO](Method.GET, uri"/").putHeaders("X-Sweka-Token" -> token))
+      seen <- e.upstream.get
+      // 次の配布で作り、中継も作り直す
+      _ <- put(e, s"/api/projects/$p/envs/old", token, Tgz.dist())
+      again <- e.projects.envByNames(p, "old").map(_.get)
+      oldRelayFile <- IO.blocking(Files.readString(e.podman.containers.get(EnvNames.relay(old.id)).envFile.get))
+      sameMain <- e.projects.ensureRelaySecret(main.id)
+      stored <- sql"select relay_secret_enc from env where id = ${main.id}".query[Option[String]].unique.transact(xa)
+    } yield {
+      // 中継: コマンドは Relay.command. 値そのものは持たず、SHA-256 だけを環境変数のファイルで持つ
+      assertEquals(relay.command, Relay.command(8090))
+      assert(!relay.command.exists(_.contains(secret)))
+      assertEquals(relayFile, s"${Relay.DigestVar}=${Relay.digest(secret)}\n")
+      assert(Relay.digest(secret).matches("[0-9a-f]{64}"))
+      // アプリには値もハッシュも渡さない
+      assert(!appFile.contains(secret) && !appFile.contains(Relay.digest(secret)), appFile)
+      // health の確認も値を付ける
+      assert(probed.contains(secret), probed.toString)
+      val toMain = seen(seen.length - 2)
+      assertEquals(header(toMain, "X-Sweka-Relay"), Some(List(secret)))
+      assertEquals(header(toMain, "Connection"), Some(List("close")))
+      val toOld = seen.last
+      assertEquals(header(toOld, "X-Sweka-Relay"), None)
+      assertEquals(header(toOld, "Connection"), None)
+      assert(again.relaySecret.isDefined && again.relaySecret != old.relaySecret)
+      assertEquals(oldRelayFile, s"${Relay.DigestVar}=${Relay.digest(again.relaySecret.get)}\n")
+      // 同じ環境なら同じ値（入口と中継で食い違わない）. DB には暗号文だけ
+      assertEquals(sameMain, secret)
+      assert(stored.exists(s => s.startsWith(testBox.currentPrefix) && !s.contains(secret)), stored.toString)
     }
   }
 
