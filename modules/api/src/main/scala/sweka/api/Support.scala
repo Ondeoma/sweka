@@ -32,9 +32,7 @@ final case class ApiConfig(adminGroups: Set[String],
     loginStateCookieName,
     cookieSecure,
     maxAge = 900,
-    path = "/",
-    clear = OidcLoginFlow.Clear.Never,
-    checkWithoutCode = true
+    path = "/"
   )
 
   private def hostOnly(n: String): String = if cookieSecure then s"__Host-$n" else n
