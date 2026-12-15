@@ -50,7 +50,7 @@ final case class ApiConfig(adminGroups: Set[String],
  * remote は podman がほかの機械か（PODMAN_REMOTE. 配布物をボリュームで渡す）、upstreamHost は pod のポートを出すアドレスで、
  * 入口・health がつなぐ先（PODMAN_ADDR. 既定 127.0.0.1）.
  * egress は環境の外向きの通信の設定（PreviewEgress）.
- * cpus・appUser は環境のアプリのコンテナの CPU の上限（0 なら付けない）と、動かす利用者（None なら イメージの既定）.
+ * app は環境のアプリのコンテナの設定（PreviewApp）.
  */
 final case class PreviewConfig(domain: String,
                                scheme: String = "https",
@@ -74,8 +74,7 @@ final case class PreviewConfig(domain: String,
                                remote: Boolean = false,
                                upstreamHost: String = "127.0.0.1",
                                egress: PreviewEgress = PreviewEgress(),
-                               cpus: Double = 1.0,
-                               appUser: Option[String] = Some("65534:65534")) {
+                               app: PreviewApp = PreviewApp()) {
 
   /** 環境のアプリに渡す S3 の鍵（環境用の鍵. 無ければ、開発用に許したときだけ sweka の鍵）. */
   def appS3Key: Option[(String, String)] =
@@ -100,6 +99,14 @@ final case class PreviewConfig(domain: String,
  * （PREVIEW_EGRESS_PROBE. 既定は sweka の DB）.
  */
 final case class PreviewEgress(network: Option[String] = None, open: Boolean = false, probes: List[(String, Int)] = Nil)
+
+/**
+ * 環境のアプリのコンテナ. cpus は CPU の上限（0 なら付けない）、user は動かす利用者（None ならイメージの既定）.
+ * caFile は中の JVM に信じさせる CA（PREVIEW_CA_FILE. PEM. 内部の CA. None なら JVM の既定の信頼のまま. PreviewTrust）.
+ */
+final case class PreviewApp(cpus: Double = 1.0,
+                            user: Option[String] = Some("65534:65534"),
+                            caFile: Option[java.nio.file.Path] = None)
 
 object PreviewConfig {
   val HealthTimeout: FiniteDuration = 3.minutes

@@ -57,7 +57,15 @@ object Config {
       _ <- Either.cond(Set("restricted", "open")(egress), (), "PREVIEW_EGRESS は restricted か open にしてください")
       probes <- opt("PREVIEW_EGRESS_PROBE").fold(Right(dbProbe(dbUrl).toList))(hostPorts)
       appUser = opt("PREVIEW_APP_USER").getOrElse("65534:65534").trim
-      cpus <- opt("PREVIEW_CPUS").fold(Right(d.cpus))(v =>
+      // 環境のアプリの JVM に信じさせる CA（PEM. 内部の CA など. 起動のときに読めるかを確かめる）
+      caFile <- opt("PREVIEW_CA_FILE").map(_.trim).filter(_.nonEmpty).traverse(f =>
+        Either.cond(
+          java.nio.file.Files.isReadable(java.nio.file.Path.of(f)),
+          java.nio.file.Path.of(f).toAbsolutePath,
+          s"PREVIEW_CA_FILE（$f）を読めません（環境のアプリに信じさせる CA の PEM）"
+        )
+      )
+      cpus <- opt("PREVIEW_CPUS").fold(Right(d.app.cpus))(v =>
         v.toDoubleOption.filter(_ >= 0).toRight(s"PREVIEW_CPUS は 0 以上の数にしてください（0 なら上限なし）: $v")
       )
     } yield PreviewConfig(
@@ -84,8 +92,7 @@ object Config {
       remote = enabled("PODMAN_REMOTE"),
       upstreamHost = upstream,
       egress = PreviewEgress(opt("PREVIEW_NETWORK").map(_.trim).filter(_.nonEmpty), egress == "open", probes),
-      cpus = cpus,
-      appUser = Option(appUser).filter(u => u.nonEmpty && u != "image")
+      app = PreviewApp(cpus, Option(appUser).filter(u => u.nonEmpty && u != "image"), caFile)
     )
 
   private def loopback(host: String): Boolean =

@@ -9,6 +9,7 @@ import org.http4s.*
 import org.http4s.client.Client
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
+import sbirds.http.ServerTls.buildWithTls
 import sweka.api.*
 import sbirds.auth.{IdpDirectory, OidcClient, OidcConfig}
 import sweka.auth.SecretBox
@@ -137,7 +138,8 @@ object Main extends IOApp.Simple {
           .withShutdownTimeout(5.seconds)
           // 入口（環境のホスト宛て）は Guards の外に置く（環境のアプリの応答・本文の大きさに手を加えない）
           .withHttpWebSocketApp(wsb => Guards.recovered(gateway.app(httpApp, wsb)))
-          .build
+          // HTTP_TLS_CERT_FILE・HTTP_TLS_KEY_FILE があれば TLS で待ち受ける（sbirds-lib の ServerTls. 無ければ build と同じ）
+          .buildWithTls
         _ <- Resource.eval(sbirds.observe.Log.println(
           s"[sweka] listening on :${cfg.port} (${cfg.api.publicUrl}; 環境は ${cfg.preview.url("<環境>", "<プロジェクト>")})"
         ))

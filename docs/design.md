@@ -69,7 +69,7 @@ CI   scripts/smoke.sh <URL>（入口のトークンは .curlrc で付ける）�
 |---|---|
 | pod | `sweka-<環境の ID>`。pod の中の中継のポート（65080）を `127.0.0.1:<空きポート（20000〜29999）>` に出す（入口だけがつなぐ） |
 | 中継 | イメージ `RELAY_IMAGE`（既定 `docker.io/library/busybox:1.37`）。`tcpsvd` で 65080 を受けて、入口だけが知る値（`X-Sweka-Relay`）を確かめ、アプリのポート（`127.0.0.1:<port>`）へつなぐ |
-| アプリ | イメージ `APP_IMAGE`（既定 `docker.io/library/eclipse-temurin:25-jre`）。配布物を `/app` に読み込み専用で載せ、`java -XX:MaxRAMPercentage=60 --sun-misc-unsafe-memory-access=allow -cp '/app/lib/*' <main>`。`command` なら、`image`（無ければ `APP_IMAGE`）でそのコマンドを動かす。メモリの上限は `memory` |
+| アプリ | イメージ `APP_IMAGE`（既定 `docker.io/library/eclipse-temurin:25-jre`）。配布物を `/app` に読み込み専用で載せ、`java -XX:MaxRAMPercentage=60 --sun-misc-unsafe-memory-access=allow -cp '/app/lib/*' <main>`。`command` なら、`image`（無ければ `APP_IMAGE`）でそのコマンドを動かす。メモリの上限は `memory`。`PREVIEW_CA_FILE` があれば、その CA を JDK の既定の信頼に足した truststore を `/etc/sweka-trust` に読むだけで載せ、`-Djavax.net.ssl.trustStore` で渡す（内部の CA の https の S3 などを確かめられる。ほかの機械の podman ならボリューム `sweka-trust-<中身の印>` で渡す） |
 | PostgreSQL | イメージ `PG_IMAGE`（既定 `docker.io/groonga/pgroonga:4.1.0-alpine-17-slim`。PGroonga を使うサービスがあるため）。pod の中の `localhost:5432`。データはボリューム `sweka-<ID>-pg`。上限 256MB |
 | S3 | 共用の ScalaS3（`S3_ENDPOINT`）にバケット `pv-<環境の ID（- を除いた 32 文字）>` を作る。アプリには pod の中から見えるアドレス（`S3_PUBLIC_ENDPOINT`）と、環境用の鍵（`PREVIEW_S3_ACCESS_KEY`. バケットのポリシーでそのバケットだけを許す. 無ければ配布を断る）を渡す |
 

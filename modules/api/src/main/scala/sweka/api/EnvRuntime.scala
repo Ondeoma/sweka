@@ -21,6 +21,9 @@ final class EnvRuntime(podman: Podman,
   val envsDir: Path = cfg.workDir.resolve("envs")
   val uploadsDir: Path = cfg.workDir.resolve("uploads")
 
+  /** 環境に渡す truststore の置き場所（PREVIEW_CA_FILE があるとき. PreviewTrust）. */
+  val trustDir: Path = cfg.workDir.resolve("trust")
+
   /** 環境の版のディレクトリ（WORK_DIR/envs/<ID>/<版>）. */
   def versionDir(id: UUID, version: String): Path = envsDir.resolve(id.toString).resolve(version)
 
@@ -65,12 +68,13 @@ final class EnvRuntime(podman: Podman,
 
   /** 資源の上限（どのコンテナにも付ける. メモリは別に指定する）. */
   private def limits(pids: Int): List[String] =
-    List("--pids-limit", pids.toString) ++ Option.when(cfg.cpus > 0)(List("--cpus", cfg.cpus.toString)).toList.flatten
+    List("--pids-limit", pids.toString) ++
+      Option.when(cfg.app.cpus > 0)(List("--cpus", cfg.app.cpus.toString)).toList.flatten
 
   /** 配布したコードを動かすコンテナ（root でなく、書き込みは tmpfs だけ. 権限はすべて落とす）. */
   private val confined: List[String] =
     List("--cap-drop", "all", "--security-opt", "no-new-privileges", "--read-only") ++
-      cfg.appUser.toList.flatMap(u => List("--user", u))
+      cfg.app.user.toList.flatMap(u => List("--user", u))
 
   /** 中継の乱数（呼び出し元が env.relaySecret に入れておく. 無ければ中継を確かめずに作ることになるので、誤りにする）. */
   private def relaySecret(env: Env): IO[String] =
@@ -81,7 +85,10 @@ final class EnvRuntime(podman: Podman,
     : IO[Either[String, Unit]] =
     (acceptable(spec), appEnv(p, env, spec).left.map(m => s"${ErrorCode.DeploySpecInvalid.message}: $m")).tupled match {
       case Left(m) => IO.pure(Left(m))
-      case Right((_, vars)) => relaySecret(env).flatMap(relay => assemble(env, spec, dir, version, reset, vars, relay))
+      case Right((_, vars)) =>
+        relaySecret(env).flatMap(relay =>
+          assemble(env, spec, dir, version, reset, EnvRuntime.trustEnv(spec, vars, cfg.app.caFile.isDefined), relay)
+        )
     }
 
   /** pod・PostgreSQL・中継・アプリのコンテナを作り直し、health を待つ（relay は中継の乱数）. */
@@ -120,6 +127,7 @@ final class EnvRuntime(podman: Podman,
             file <- writeEnvFile(envDir.resolve("app.env"), vars)
             relayFile <- writeEnvFile(envDir.resolve("relay.env"), Map(Relay.DigestVar -> Relay.digest(relay)))
             app <- appMount(env, dir, version)
+            trust <- trustMount
             // 入口からの中継: pod の RelayPort で受けて、入口だけが知る値（Relay）を確かめ、アプリのポート（127.0.0.1 でも）へつなぐ
             // （開発用のログインのアプリは 127.0.0.1 だけで待ち受け、pod の外に出したポートから直接は届かないため）
             _ <- podman.run(ContainerSpec(
@@ -135,9 +143,9 @@ final class EnvRuntime(podman: Podman,
               EnvNames.app(env.id),
               pod,
               spec.image.getOrElse(cfg.appImage),
-              EnvRuntime.command(spec),
+              EnvRuntime.command(spec, trust.isDefined),
               envFile = Some(file),
-              mounts = List(s"$app:/app:ro"),
+              mounts = s"$app:/app:ro" :: trust.map(t => s"$t:${PreviewTrust.MountDir}:ro").toList,
               memoryMb = Some(spec.memory),
               extra = List("--workdir", "/app") ++ limits(1024) ++ confined
             ))
@@ -158,6 +166,27 @@ final class EnvRuntime(podman: Podman,
       Resource.make(IO.blocking(Archive.tempFile(uploadsDir, "pack-", ".tar.gz")))(f =>
         IO.blocking(Files.deleteIfExists(f)).void
       ).use(f => IO.blocking(Archive.pack(dir, f)) *> podman.removeVolume(vol) *> podman.importVolume(vol, f)).as(vol)
+    }
+
+  /**
+   * 内部の CA を足した truststore を作り、アプリに載せるもの（-v の左側）を返す（PREVIEW_CA_FILE が無ければ None. 今までどおり）.
+   * 手元の podman ならディレクトリ、ほかの機械の podman なら中身の印を名前にしたボリューム（同じ中身なら作り直さない）.
+   */
+  private def trustMount: IO[Option[String]] =
+    cfg.app.caFile.traverse { ca =>
+      PreviewTrust.write(ca, trustDir).flatMap { (d, mark) =>
+        if !cfg.remote then IO.pure(d.toString)
+        else {
+          val vol = EnvNames.TrustVolumePrefix + mark
+          podman.volumes(EnvNames.TrustVolumePrefix).flatMap(vs =>
+            if vs.contains(vol) then IO.pure(vol)
+            else
+              Resource.make(IO.blocking(Archive.tempFile(uploadsDir, "trust-", ".tar.gz")))(f =>
+                IO.blocking(Files.deleteIfExists(f)).void
+              ).use(f => IO.blocking(Archive.pack(d, f)) *> podman.importVolume(vol, f)).as(vol)
+          )
+        }
+      }
     }
 
   /** PostgreSQL を（動いていなければ）起こし、TCP で受け付けるまで待つ. 読み取り専用のロールも用意する. */
@@ -254,9 +283,25 @@ final class EnvRuntime(podman: Podman,
 
 object EnvRuntime {
 
-  /** アプリのコンテナで動かすコマンド（main なら java で、command ならそのまま. どちらもシェルを通さない）. */
-  def command(spec: DeploySpec): List[String] =
+  /**
+   * アプリのコンテナで動かすコマンド（main なら java で、command ならそのまま. どちらもシェルを通さない）.
+   * trust なら java に内部の CA を足した truststore を渡す（PreviewTrust）.
+   */
+  def command(spec: DeploySpec, trust: Boolean = false): List[String] =
     if spec.jvm then
-      List("java", "-XX:MaxRAMPercentage=60", "--sun-misc-unsafe-memory-access=allow", "-cp", "/app/lib/*", spec.main)
+      List("java", "-XX:MaxRAMPercentage=60", "--sun-misc-unsafe-memory-access=allow") ++
+        (if trust then PreviewTrust.jvmOptions else Nil) ++ List("-cp", "/app/lib/*", spec.main)
     else spec.command
+
+  /**
+   * command のアプリの環境変数: trust なら、中で動く JVM にも truststore を渡す（JAVA_TOOL_OPTIONS の頭に足す.
+   * deploy.yml の値は後ろに残すので、同じ設定があればそちらが勝つ）. main のアプリは java の引数で渡す.
+   */
+  def trustEnv(spec: DeploySpec, vars: Map[String, String], trust: Boolean): Map[String, String] =
+    if !trust || spec.jvm then vars
+    else
+      vars.updated(
+        "JAVA_TOOL_OPTIONS",
+        (PreviewTrust.jvmOptions ++ vars.get("JAVA_TOOL_OPTIONS").filter(_.trim.nonEmpty).toList).mkString(" ")
+      )
 }

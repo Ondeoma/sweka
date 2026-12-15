@@ -191,7 +191,7 @@ sweka を動かす機械には podman が要ります（sweka を動かす利用
 | `STATIC_DIR` | ビルドした画面（`dist/static`）。指定すると画面も配信する |
 | `WORK_DIR` | 配布物を受け取り、展開する場所（既定 `/var/lib/sweka`。`:`・`,` は使えない） |
 | `PODMAN` | podman のコマンド（既定 `podman`。空白で区切って `podman --connection other` のようにも書ける） |
-| `APP_IMAGE`・`PG_IMAGE`・`RELAY_IMAGE` | アプリ（既定 `eclipse-temurin:25-jre`）・PostgreSQL（既定 `groonga/pgroonga:4.1.0-alpine-17-slim`。PGroonga を使うサービスがあるため）・中継（既定 `busybox:1.37`）のイメージ |
+| `APP_IMAGE`・`PG_IMAGE`・`RELAY_IMAGE` | アプリ（既定 `eclipse-temurin:25-jre`）・PostgreSQL（既定 `groonga/pgroonga:4.1.0-alpine-17-slim`。PGroonga を使うサービスがあるため）・中継（既定 `busybox:1.37`）のイメージ。本番では `<名前>@sha256:<digest>` で固める（タグは付け替えられるため） |
 | `APP_IMAGES` | `deploy.yml` の `image` に許すイメージ（`,` 区切り。末尾が `/` なら頭が一致するもの。既定 `docker.io/library/`。`APP_IMAGE` はいつも許す） |
 | `S3_ENDPOINT`・`S3_ACCESS_KEY`・`S3_SECRET_KEY`・`S3_REGION` | 共用の S3（バケットを作る・消す権限が要る）。無ければ `preview.s3: true` の配布を断る |
 | `PREVIEW_S3_SHARE_KEY` | `true` で、`PREVIEW_S3_ACCESS_KEY` が無いときに sweka の鍵を環境に渡す（開発用。`DEV_LOGIN` のときだけ効く） |
@@ -204,6 +204,7 @@ sweka を動かす機械には podman が要ります（sweka を動かす利用
 | `PREVIEW_NETWORK` | 環境の pod をつなぐ podman のネットワーク（既定は podman の既定。外向きを絞ったネットワークを用意したときに指定する） |
 | `PREVIEW_APP_USER` | アプリのコンテナを動かす利用者（既定 `65534:65534`。`image` にするとイメージの既定） |
 | `PREVIEW_CPUS` | アプリのコンテナの CPU の上限（既定 1.0。0 なら上限なし） |
+| `PREVIEW_CA_FILE` | 環境のアプリの JVM に信じさせる CA（PEM。内部の CA など）。指定すると、JDK の既定の信頼にこの CA を足した truststore（`WORK_DIR/trust/truststore.p12`）を作り、アプリのコンテナに読むだけで載せて `-Djavax.net.ssl.trustStore` で渡す（`command` のアプリは `JAVA_TOOL_OPTIONS` の頭に足す）。無ければ今までどおり |
 | `IDLE_DAYS` | 配布も入口の利用も無い環境を消すまでの日数（既定 7） |
 | `MAX_DIST_MB` | 受け取る配布物の上限（既定 512） |
 | `HEALTH_TIMEOUT` | health が通るのを待つ秒数（既定 180） |

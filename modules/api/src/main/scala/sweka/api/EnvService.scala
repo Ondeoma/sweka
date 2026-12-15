@@ -215,6 +215,7 @@ final class EnvService(projects: ProjectStore,
         // podman の引数・出力（ホストのパスを含む）はログにだけ出し、環境の失敗の理由には出さない
         val code = e match {
           case _: PodmanError => ErrorCode.PodmanFailed
+          case _: PreviewTrustError => ErrorCode.PreviewTrustFailed
           case _ => ErrorCode.DeployFailed
         }
         Log.report(code, s"${p.name}/${env.name}: ${e.getMessage}") *>

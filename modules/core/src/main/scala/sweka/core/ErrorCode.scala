@@ -118,4 +118,5 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case HealthCheckFailed extends ErrorCode("SWEKA-9007", 503, "ヘルスチェックで DB に接続できませんでした")
   case NotifyFailed extends ErrorCode("SWEKA-9008", 500, "stui への通知に失敗しました")
   case ReleaseStoreFailed extends ErrorCode("SWEKA-9009", 500, "リリースの配布物の保存・片付けに失敗しました")
+  case PreviewTrustFailed extends ErrorCode("SWEKA-9010", 500, "環境に渡す CA の信頼（PREVIEW_CA_FILE の truststore）を作れませんでした")
 }

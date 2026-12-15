@@ -18,6 +18,9 @@ object EnvNames {
   /** 版ごとの配布物のボリューム（ほかの機械の podman のとき）. */
   def distVolumePrefix(id: UUID): String = s"$Prefix$id-v"
   def distVolume(id: UUID, version: String): String = distVolumePrefix(id) + version
+
+  /** 環境に渡す truststore のボリューム（ほかの機械の podman のとき. 後ろは中身の印. 環境の ID を持たないので残骸と見なさない）. */
+  val TrustVolumePrefix = s"${Prefix}trust-"
   def bucket(id: UUID): String = BucketPrefix + id.toString.replace("-", "")
 
   /** pod・ボリュームの名前から環境の ID. */
