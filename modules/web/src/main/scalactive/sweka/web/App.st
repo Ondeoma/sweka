@@ -51,6 +51,7 @@ def showHeader = Store.me.mapC(_.isDefined)
       <RouterLink to="/" class="brand"><img :src='AppNames.logo("/logo.svg").v' alt="" height="28" class="brand-logo"><span>{{ AppNames.self }}</span></RouterLink>
       <RouterLink to="/" class="nav hide-sp">環境</RouterLink>
       <span class="grow"></span>
+      <AppSwitcher />
       <div class="me">
         <button class="ghost me-btn" @click="s.menu := !s.menu.v"><Avatar :user="meBrief.v" :size="26" /><span class="hide-sp">{{ userName }}</span> ▾</button>
         <div v-if="s.menu" class="menu-bg" @click="s.menu := false"></div>
