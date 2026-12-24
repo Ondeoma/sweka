@@ -66,12 +66,12 @@ def approve(s: State): Unit = {
       <div class="table-wrap">
         <table class="list">
           <thead><tr>
-            <th class="pick"><input type="checkbox" :checked="allChosen(s)" :disabled="approvable(s).mapC(_.isEmpty)" aria-label="承認できるものをすべて選ぶ" @change="toggleAll(s, Dom.checked(event))"></th>
+            <th class="pick"><input type="checkbox" :checked="allChosen(s)" :disabled="approvable(s).mapC(_.isEmpty)" aria-label="承認できるものをすべて選ぶ" @change="toggleAll(s, event.checked)"></th>
             <th>プロジェクト</th><th>#</th><th>配置先</th><th>リリース</th><th class="hide-sp">依頼</th><th>時刻</th>
           </tr></thead>
           <tbody>
             <tr v-for="d in s.items" :key="d.id" :class='if (d.canApprove) "" else "muted"'>
-              <td class="pick"><input v-if="d.canApprove" type="checkbox" :checked="s.selected.mapC(_(d.id))" :aria-label='s"${d.project} #${d.number} を選ぶ"' @change="toggle(s, d, Dom.checked(event))"></td>
+              <td class="pick"><input v-if="d.canApprove" type="checkbox" :checked="s.selected.mapC(_(d.id))" :aria-label='s"${d.project} #${d.number} を選ぶ"' @change="toggle(s, d, event.checked)"></td>
               <td class="mono">{{ d.project }}</td>
               <td class="nowrap"><RouterLink :to="Paths.deployment(d.project, d.number)" class="num">#{{ d.number }}</RouterLink></td>
               <td class="mono">{{ d.target }}</td>

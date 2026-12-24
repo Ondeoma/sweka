@@ -32,6 +32,11 @@ abstract class DbSuite extends sbirds.testkit.DbSuite("sweka") {
 
 class StoreSpec extends DbSuite {
 
+  /** 続いた n 個の空きポートの先頭（前に流したテストの環境が残っていても重ならないように）. */
+  private def freePorts(store: ProjectStore, n: Int): IO[Int] = store.usedPorts.map(used =>
+    Iterator.continually(20000 + scala.util.Random.nextInt(10000)).find(p => (p until p + n).forall(!used(_))).get
+  )
+
   withDb("ユーザー: IdP のアイコンを写し、外されたら外す") { xa =>
     val users = new UserStore(xa)
     val sub = s"test:${UUID.randomUUID()}"
@@ -101,7 +106,7 @@ class StoreSpec extends DbSuite {
         p <- newProject(store, u)
         q <- newProject(store, u)
         _ <- store.setHookSecret(p.id, Some("hook-secret-1"))
-        port = 20000 + scala.util.Random.nextInt(10000)
+        port <- freePorts(store, 5)
         envId <- store.createEnv(p.id, "pr-9", port, "env-random-1", "秘密の人", 100000, 5).map(_.toOption.flatten.get)
         t <- deploys.createTarget(p.id, "staging", false, false, Some(hook)).map(_.get)
         (hp, he) <- sql"select hook_secret, hook_secret_enc from project where id = ${p.id}"
@@ -155,7 +160,7 @@ class StoreSpec extends DbSuite {
     for {
       u <- newUser(users, "環境の人")
       p <- newProject(store, u)
-      port = 20000 + scala.util.Random.nextInt(10000)
+      port <- freePorts(store, 5)
       id <- store.createEnv(p.id, "pr-1", port, "secret", "環境の人", 100000, 2).map(_.toOption.flatten.get)
       dup <- store.createEnv(p.id, "pr-1", port + 1, "secret", "環境の人", 100000, 2)
       // プロジェクトの上限（2 個）・全体の上限

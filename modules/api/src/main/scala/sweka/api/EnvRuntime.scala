@@ -183,7 +183,9 @@ final class EnvRuntime(podman: Podman,
             else
               Resource.make(IO.blocking(Archive.tempFile(uploadsDir, "trust-", ".tar.gz")))(f =>
                 IO.blocking(Files.deleteIfExists(f)).void
-              ).use(f => IO.blocking(Archive.pack(d, f)) *> podman.importVolume(vol, f)).as(vol)
+              ).use(f => IO.blocking(Archive.pack(d, f)) *> podman.importVolume(vol, f))
+                // 途中で失敗したボリュームを残すと、次から「ある」とみなして中身の無いものを載せてしまう
+                .onError { case _ => podman.removeVolume(vol).attempt.void }.as(vol)
           )
         }
       }

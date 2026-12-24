@@ -450,7 +450,9 @@ class DeployApiSpec extends ApiFixtures {
         )
         kept <- e.deploys.targetById(t.id).map(_.flatMap(_.stuiHook))
         // 前の形にする: プロジェクトの秘密と環境の乱数は平文、配置先の URL は v1
-        envId <- e.projects.createEnv(proj.id, "pr-old", 30000 + scala.util.Random.nextInt(10000), "x", "人", 100000, 5)
+        used <- e.projects.usedPorts
+        port = Iterator.continually(30000 + scala.util.Random.nextInt(10000)).find(!used(_)).get
+        envId <- e.projects.createEnv(proj.id, "pr-old", port, "x", "人", 100000, 5)
           .map(_.toOption.flatten.get)
         _ <- sql"update project set hook_secret = 'plain-hook', hook_secret_enc = null where id = ${proj.id}".update.run
           .transact(xa)

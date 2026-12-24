@@ -16,7 +16,10 @@ import java.util.UUID
  * ユーザー・グループ・セッション・ログイン途中の状態・APIキー。
  * 読み出した User.disabled は「使えない人か」（管理者が無効にした、または IdP〈sruru〉で止めた. UserStore.usable）。
  */
-final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
+final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa)
+  with sbirds.db.ApiKeys
+  with sbirds.db.UserAdmin
+  with sbirds.db.UserGroups {
 
   private val userCols =
     fr"u.id, u.sub, u.name, u.email, u.avatar_url, u.is_admin, not" ++ UserStore.usable("u") ++ fr", u.timezone"
@@ -40,34 +43,10 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
           returning id, sub, name, email, avatar_url, is_admin, disabled, timezone""".query[User].option
   )
 
-  /**
-   * まだログインしたことのない IdP の利用者を、プロジェクトの管理者の候補に出せるよう先に登録する（すでにあれば何もしない）。
-   * ログインしたときに upsert が名前・アイコン・最後のログインを入れる。
-   */
-  def preRegister(sub: String, name: String, email: Option[String]): IO[Unit] = tx(
-    sql"""insert into app_user (id, sub, name, email) values (${UUID.randomUUID()}, $sub, $name, $email)
-          on conflict (sub) do nothing""".update.run
-  ).void
-
   def find(id: UUID): IO[Option[User]] = tx(findC(id))
 
   def findC(id: UUID): ConnectionIO[Option[User]] =
     (fr"select" ++ userCols ++ fr"from app_user u where u.id = $id").query[User].option
-
-  /** ログイン時に IdP の groups クレームで所属を置き換える。 */
-  def syncGroups(userId: UUID, names: List[String]): IO[Unit] = tx {
-    val ns = names.map(_.trim).filter(_.nonEmpty).distinct
-    for {
-      ids <- ns.traverse(n =>
-        sql"""insert into user_group (id, name) values (${UUID.randomUUID()}, $n)
-              on conflict (name) do update set name = excluded.name returning id""".query[UUID].unique
-      )
-      _ <- sql"delete from group_member where user_id = $userId".update.run
-      _ <- ids.traverse_(g =>
-        sql"insert into group_member (group_id, user_id) values ($g, $userId) on conflict do nothing".update.run
-      )
-    } yield ()
-  }
 
   /** 一覧（管理画面・編集できる人の候補）。q で名前・メールアドレスを絞る。 */
   def list(q: Option[String], includeDisabled: Boolean, limit: Int = 500): IO[List[UserDto]] = tx {
@@ -83,17 +62,6 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
           from app_user u""" ++ Sql.whereAnd(where) ++ fr"order by u.name limit $limit")
       .query[(UUID, String, Option[String], Option[String], Boolean, Boolean, Option[Instant], List[String], Boolean)]
       .map((id, n, e, a, ad, d, l, g, ir) => UserDto(id, n, e, a, ad, d, l, g, ir)).to[List]
-  }
-
-  def update(id: UUID, isAdmin: Option[Boolean], disabled: Option[Boolean]): IO[Boolean] = tx {
-    val sets = List(isAdmin.map(v => fr"is_admin = $v"), disabled.map(v => fr"disabled = $v")).flatten
-    if sets.isEmpty then findC(id).map(_.isDefined)
-    else
-      for {
-        n <- (fr"update app_user" ++ Sql.set(sets) ++ fr"where id = $id").update.run
-        _ <- if disabled.contains(true) then sql"delete from session where user_id = $id".update.run
-        else 0.pure[ConnectionIO]
-      } yield n > 0
   }
 
   // ---------------------------------------------------------------- IdP（sruru）で止める・戻す
@@ -193,12 +161,6 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
           where user_id = $userId and revoked_at is null order by created_at desc""".query[ApiKeyDto].to[List]
   )
 
-  def revokeKey(userId: UUID, id: UUID): IO[Boolean] = tx(
-    sql"update api_key set revoked_at = now() where id = $id and user_id = $userId and revoked_at is null".update.run.map(
-      _ > 0
-    )
-  )
-
   /** 有効なキー（ユーザー・グループ・キーの ID・スコープ）。最終使用日時は1分単位で記録する。 */
   def findKey(hash: Array[Byte], now: Instant): IO[Option[(User, List[Group], UUID, List[String])]] =
     tx(
@@ -210,8 +172,7 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
           case None => none.pure[ConnectionIO]
           case Some((kid, scopes, u, gids, gnames)) =>
             val (user, gs) = withGroups(u, gids, gnames)
-            sql"update api_key set last_used_at = $now where id = $kid and (last_used_at is null or last_used_at < $now - interval '1 minute')"
-              .update.run.as(Some((user, gs, kid, scopes)))
+            touchKey(kid, now).as(Some((user, gs, kid, scopes)))
         }
     )
 }

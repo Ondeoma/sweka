@@ -1,4 +1,5 @@
 <script lang="scala">
+import io.github.ondeoma.scalactive.st.EventValues.*
 import sweka.web.*
 import io.circe.syntax.*
 import sweka.shared.*
@@ -27,7 +28,7 @@ def setUser(s: State, u: UserDto, admin: Option[Boolean], disabled: Option[Boole
 
 /** 無効にするときは確かめる（確かめている間・やめたときは、チェックを入れない）. */
 def setDisabled(s: State, u: UserDto, e: org.scalajs.dom.Event): Unit =
-  if (!Dom.checked(e)) setUser(s, u, None, Some(false))
+  if (!e.checked) setUser(s, u, None, Some(false))
   else {
     e.preventDefault()
     Dialog.confirm(s"${u.name} を無効にしますか？（ログインしている画面からもログアウトされ、APIキーも使えなくなります）", "無効にする")(
@@ -61,7 +62,7 @@ def me(u: UserDto): Boolean = Store.myId.contains(u.id)
               <td class="small">{{ u.email.getOrElse("") }}</td>
               <td class="small">{{ u.groups.mkString(", ") }}</td>
               <td class="small nowrap">{{ u.lastLoginAt.map(Fmt.ago).getOrElse("") }}</td>
-              <td><input type="checkbox" :checked="u.isAdmin" :disabled="me(u)" :aria-label='s"${u.name} を管理者にする"' @change="setUser(s, u, Some(Dom.checked(event)), None)"></td>
+              <td><input type="checkbox" :checked="u.isAdmin" :disabled="me(u)" :aria-label='s"${u.name} を管理者にする"' @change="setUser(s, u, Some(event.checked), None)"></td>
               <td><input type="checkbox" :checked="u.disabled" :disabled="me(u)" :aria-label='s"${u.name} を無効にする"' @click="setDisabled(s, u, event)"></td>
             </tr>
           </tbody>
@@ -70,7 +71,7 @@ def me(u: UserDto): Boolean = Store.myId.contains(u.id)
     </div>
     <div v-if='isTab(s, "audit")'>
       <div class="row"><p class="muted small grow">すべてのプロジェクト・環境とログイン・ユーザーの変更の記録です（新しい順に 200 件まで）。</p><button class="small" @click="loadAudit(s)">読み直す</button></div>
-      <AuditTable :rows="s.audit.v" :loaded="s.auditLoaded.v" />
+      <AuditTable :rows="Audit.rows(s.audit.v)" :kinds="Audit.kinds" :loaded="s.auditLoaded.v" />
     </div>
   </div>
 </template>

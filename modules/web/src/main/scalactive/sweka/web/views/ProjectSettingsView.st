@@ -234,7 +234,7 @@ def deleteProject(s: State, props: Props): Unit =
 
     <section v-if="manage(s)" class="panel">
       <div class="row"><h2 class="grow">監査ログ</h2><button class="small" @click="loadAudit(s, props)">読み直す</button></div>
-      <AuditTable :rows="s.audit.v" :loaded="s.auditLoaded.v" />
+      <AuditTable :rows="Audit.rows(s.audit.v)" :kinds="Audit.kinds" :loaded="s.auditLoaded.v" />
     </section>
 
     <section v-if="Store.isAdmin" class="panel danger-zone">

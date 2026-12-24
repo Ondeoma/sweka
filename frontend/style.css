@@ -209,6 +209,4 @@ header.top a.icon .dot { position: absolute; top: -4px; right: -6px; background:
 
 /* 一度だけ見せる値（発行した直後のトークン・APIキー）と、等幅の文字 */
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-.once { border: 1px solid var(--ok); border-radius: 8px; padding: .8rem 1rem; margin: 1rem 0; background: color-mix(in srgb, var(--ok) 8%, transparent); }
-.once p { margin: .4rem 0; }
 .copyable { background: var(--side); padding: .3rem .5rem; border-radius: 5px; word-break: break-all; font-size: .8rem; }

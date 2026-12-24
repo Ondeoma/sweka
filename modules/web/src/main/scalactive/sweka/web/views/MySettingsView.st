@@ -45,7 +45,7 @@ def mcpUrl: String = s"${org.scalajs.dom.window.location.origin}/mcp"
         権限は「あなたの権限」と「キーのスコープ」の両方を満たす範囲です。環境の URL を開くときは <code>X-Sweka-Token: &lt;キー&gt;</code> を付けます。
         MCP のクライアント（Claude Code など）からは <code>{{ mcpUrl }}</code> で使えます。</p>
       <p class="small"><b>CI には、APIキーではなく、プロジェクトの設定で発行する「デプロイトークン」を使ってください</b>（1 つのプロジェクトの配布・削除だけに絞れ、人が抜けても困りません）。</p>
-      <ApiKeys base="/api/me/api-keys" owner="あなた" />
+      <ApiKeys base="/api/me/api-keys" owner="あなた" :scopes="KeyScopes.all" :samples="KeyScopes.samples" />
     </section>
   </div>
 </template>

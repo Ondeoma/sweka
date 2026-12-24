@@ -61,15 +61,8 @@ object Fmt {
     case x => x
   }
 
-  /** 有効期限の表示と、付ける badge のクラス（過ぎた・14日以内なら知らせる）. */
-  def expiry(e: Option[Timestamp]): (String, String) = e match {
-    case None => ("無期限", "")
-    case Some(t) =>
-      val d = (t.toDate.getTime() - js.Date.now()) / 86400000.0
-      if (d < 0) ("期限切れ", "badge danger")
-      else if (d < 14) (s"あと ${math.ceil(d).toInt} 日", "badge warn")
-      else (dateTime(t), "")
-  }
+  // 有効期限の表示と、付ける badge のクラス
+  export sbirds.web.ApiKeyInfo.expiry
 }
 
 /** 環境の状態の表示. */
