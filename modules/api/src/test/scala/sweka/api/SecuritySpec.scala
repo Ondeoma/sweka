@@ -462,4 +462,9 @@ class SecuritySpec extends ApiFixtures {
     assertEquals(secure.loginStateCookie.expired.path, Some("/"))
     assertEquals(cfg.sessionCookieName, "sweka_session")
   }
+
+  withDb("値の変更の知らせで、名前・メールアドレス・画像をログインを待たずに合わせる") { xa =>
+    val users = new sweka.db.UserStore(xa)
+    newUser(users, "名前を変える人").flatMap(u => sbirds.testkit.IdpUpdatedCheck(xa, new IdpUserEvents(users), u.sub))
+  }
 }
