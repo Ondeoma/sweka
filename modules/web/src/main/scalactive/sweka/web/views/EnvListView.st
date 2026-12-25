@@ -93,7 +93,7 @@ def sha(e: EnvDto): String = e.sha.map(_.take(8)).getOrElse("")
               <td><RouterLink :to="Paths.env(e.project, e.name)" class="mono">{{ e.name }}</RouterLink></td>
               <td class="nowrap"><span :class="EnvState.badge(e.status)">{{ EnvState.label(e.status) }}</span></td>
               <td class="small hide-sp">{{ e.ref.getOrElse("") }} <code v-if="e.sha.isDefined">{{ sha(e) }}</code></td>
-              <td class="small nowrap">{{ e.deployedAt.map(Fmt.ago).getOrElse("") }}</td>
+              <td class="small nowrap" :title='e.deployedAt.map(Fmt.dateTime).getOrElse("")'>{{ e.deployedAt.map(Fmt.ago).getOrElse("") }}</td>
               <td class="actions"><a v-if='e.status == "ready"' :href="e.url" target="_blank" rel="noopener" class="btn small">開く</a></td>
             </tr>
           </tbody>

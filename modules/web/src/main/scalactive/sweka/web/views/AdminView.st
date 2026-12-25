@@ -61,7 +61,7 @@ def me(u: UserDto): Boolean = Store.myId.contains(u.id)
               <td><Avatar :user="Some(Person(u.id.toString, u.name, u.avatarUrl))" :size="22" /> {{ u.name }} <span v-if="me(u)" class="badge">あなた</span><span v-if="u.idpRevoked" class="badge danger">IdP で停止中</span></td>
               <td class="small">{{ u.email.getOrElse("") }}</td>
               <td class="small">{{ u.groups.mkString(", ") }}</td>
-              <td class="small nowrap">{{ u.lastLoginAt.map(Fmt.ago).getOrElse("") }}</td>
+              <td class="small nowrap" :title='u.lastLoginAt.map(Fmt.dateTime).getOrElse("")'>{{ u.lastLoginAt.map(Fmt.ago).getOrElse("") }}</td>
               <td><input type="checkbox" :checked="u.isAdmin" :disabled="me(u)" :aria-label='s"${u.name} を管理者にする"' @change="setUser(s, u, Some(event.checked), None)"></td>
               <td><input type="checkbox" :checked="u.disabled" :disabled="me(u)" :aria-label='s"${u.name} を無効にする"' @click="setDisabled(s, u, event)"></td>
             </tr>

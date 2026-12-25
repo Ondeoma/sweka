@@ -211,7 +211,7 @@ def deleteProject(s: State, props: Props): Unit =
               <td>{{ t.name }}<div class="muted small">{{ t.createdBy.map(_.name).getOrElse("") }} ・ {{ Fmt.ago(t.createdAt) }}</div></td>
               <td class="small">{{ scopeLabel(t) }}</td>
               <td class="hide-sp"><code>{{ t.prefix }}…</code></td>
-              <td class="small nowrap">{{ t.lastUsedAt.map(Fmt.ago).getOrElse("未使用") }}</td>
+              <td class="small nowrap" :title='t.lastUsedAt.map(Fmt.dateTime).getOrElse("")'>{{ t.lastUsedAt.map(Fmt.ago).getOrElse("未使用") }}</td>
               <td class="actions"><button class="danger small" @click="revoke(s, props, t)">失効</button></td>
             </tr>
             <tr v-if="s.tokens.mapC(_.isEmpty)"><td colspan="5" class="muted">発行済みのデプロイトークンはありません</td></tr>

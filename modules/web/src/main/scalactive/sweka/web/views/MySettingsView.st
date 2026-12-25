@@ -37,6 +37,7 @@ def mcpUrl: String = s"${org.scalajs.dom.window.location.origin}/mcp"
           <button v-for="o in Theme.options" :class='Theme.current.mapC(c => if (c == o._1) "chip active" else "chip")' @click="Theme.set(o._1)">{{ o._2 }}</button>
         </div>
       </div>
+      <TimeSettings />
     </section>
 
     <section class="panel">
