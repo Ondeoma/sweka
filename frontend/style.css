@@ -8,6 +8,7 @@
   --hover: #eef5f3;
   --accent: #8b5a33;
   --accent-weak: rgba(139, 90, 51, .12);
+  --on-accent: #ffffff;
   --danger: #dc2626;
   --ok: #16a34a;
   --warn: #d97706;
@@ -31,6 +32,7 @@
     --hover: #172828;
     --accent: #e0a46e;
     --accent-weak: rgba(224, 164, 110, .16);
+    --on-accent: #0b1220;
     --danger: #f87171;
     --ok: #4ade80;
     --warn: #fbbf24;
@@ -52,6 +54,7 @@
   --hover: #172828;
   --accent: #e0a46e;
   --accent-weak: rgba(224, 164, 110, .16);
+  --on-accent: #0b1220;
   --danger: #f87171;
   --ok: #4ade80;
   --warn: #fbbf24;
@@ -87,7 +90,7 @@ button:hover, .btn:hover { background: var(--hover); text-decoration: none; }
 button:disabled { opacity: .5; cursor: default; }
 /* 入力欄の案内の字（既定の色は暗い地で読みにくい） */
 ::placeholder { color: var(--muted); opacity: .85; }
-button.primary, .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.primary, .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 button.primary:hover { filter: brightness(1.08); }
 button.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); }
 button.ghost { border-color: transparent; background: transparent; }
@@ -141,7 +144,7 @@ table.list tr.clickable:hover td { background: var(--hover); }
 
 .chips { display: flex; flex-wrap: wrap; gap: .35rem; }
 .chip { font-size: .82rem; padding: .2rem .7rem; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); cursor: pointer; }
-.chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.chip.active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 
 .modal-bg { position: fixed; inset: 0; background: rgba(2, 6, 23, .62); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); z-index: 1000;
   display: flex; align-items: flex-start; justify-content: center; padding: 6vh 1rem 1rem; overflow-y: auto; animation: scrim-in .15s ease-out; }
@@ -156,7 +159,7 @@ table.list tr.clickable:hover td { background: var(--hover); }
 
 .toasts { position: fixed; right: 1rem; bottom: 1rem; z-index: 2000; display: flex; flex-direction: column; gap: .5rem; max-width: min(380px, calc(100vw - 2rem)); }
 .toast { background: var(--fg); color: var(--bg); border-radius: 9px; padding: .6rem .9rem; box-shadow: var(--shadow); font-size: .88rem; display: flex; gap: .6rem; align-items: flex-start; animation: toast-in .2s ease-out; }
-.toast.error { background: var(--danger); color: #fff; }
+.toast.error { background: var(--danger); color: var(--on-accent); }
 .toast button { color: inherit; border-color: transparent; background: transparent; padding: 0 .3rem; }
 @keyframes toast-in { from { transform: translateY(10px); opacity: 0 } to { transform: none; opacity: 1 } }
 
@@ -202,7 +205,7 @@ header.top a.nav { color: var(--muted); padding: .3rem .6rem; border-radius: 7px
 header.top a.nav:hover { background: var(--hover); color: var(--fg); text-decoration: none; }
 header.top a.icon { font-size: 1.1rem; padding: .2rem .4rem; border-radius: 7px; color: var(--fg); position: relative; flex: none; }
 header.top a.icon:hover { background: var(--hover); text-decoration: none; }
-header.top a.icon .dot { position: absolute; top: -4px; right: -6px; background: var(--danger); color: #fff; border-radius: 999px; font-size: .62rem;
+header.top a.icon .dot { position: absolute; top: -4px; right: -6px; background: var(--danger); color: var(--on-accent); border-radius: 999px; font-size: .62rem;
   padding: 0 .35rem; line-height: 1.4; }
 
 /* 右上のユーザーのメニュー（項目は RouterLink もあるので、scoped ではなくここに書く） */
